@@ -8,8 +8,8 @@ import { thumbUrl, type TimelineItem } from "../timeline/types";
 import { confirmDialog } from "../ui/confirm";
 import { IconStitch } from "../ui/icons";
 import { ignoreHorizontalPair } from "./cache";
-import { SEAM_SCAN_MAX, type SeamPair } from "./detector";
-import { folderScanAssets, scanHorizontalSeams, type FolderScanAssets } from "./scanner";
+import { SEAM_SCAN_BATCH, type SeamPair } from "./detector";
+import { folderScanAssets, mergeFolderScanAssets, scanHorizontalSeams, type FolderScanAssets } from "./scanner";
 import type { SeamScanMessage } from "./types";
 
 const pairKey = (p: SeamPair) => `${p.leftId}:${p.rightId}`;
@@ -48,9 +48,12 @@ export function SeamsDialog({ folderId, onClose }: { folderId: string; onClose: 
 	const [error, setError] = useState<string | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const [joining, setJoining] = useState<string | null>(null);
+	const [loadingMore, setLoadingMore] = useState(false);
 	const stopRef = useRef<(() => void) | null>(null);
+	const activeRef = useRef(true);
 
 	useEffect(() => {
+		activeRef.current = true;
 		let active = true;
 		folderScanAssets(folderId)
 			.then((value) => {
@@ -66,19 +69,20 @@ export function SeamsDialog({ folderId, onClose }: { folderId: string; onClose: 
 			});
 		return () => {
 			active = false;
+			activeRef.current = false;
 			stopRef.current?.();
 			stopRef.current = null;
 		};
 	}, [folderId]);
 
-	const start = () => {
-		if (!folder || folder.assets.length < 2) return;
+	const start = (scanFolder: FolderScanAssets | null = folder) => {
+		if (!scanFolder || scanFolder.assets.length < 2) return;
 		stopRef.current?.();
 		setError(null);
 		setNotice(null);
 		setPairs([]);
 		setVisible(10);
-		setProgress({ done: 0, total: folder.assets.length, cached: 0, failed: 0 });
+		setProgress({ done: 0, total: scanFolder.assets.length, cached: 0, failed: 0 });
 		setPhase("scanning");
 		const onMessage = (message: SeamScanMessage) => {
 			if (message.type === "progress") {
@@ -96,7 +100,26 @@ export function SeamsDialog({ folderId, onClose }: { folderId: string; onClose: 
 				setPhase("done");
 			}
 		};
-		stopRef.current = scanHorizontalSeams(folder.assets, onMessage);
+		stopRef.current = scanHorizontalSeams(scanFolder.assets, onMessage);
+	};
+
+	const continueScan = async () => {
+		const current = folder;
+		if (!current || current.next === null || loadingMore) return;
+		setLoadingMore(true);
+		setError(null);
+		try {
+			const batch = await folderScanAssets(folderId, current.next);
+			if (!activeRef.current) return;
+			const merged = mergeFolderScanAssets(current, batch);
+			setFolder(merged);
+			// 扫描累计列表：旧照片直接读缓存，新照片才会下载、解码，同时覆盖跨批次候选。
+			start(merged);
+		} catch (e) {
+			if (activeRef.current) setError(errorText(e));
+		} finally {
+			if (activeRef.current) setLoadingMore(false);
+		}
 	};
 
 	const stop = () => {
@@ -134,10 +157,11 @@ export function SeamsDialog({ folderId, onClose }: { folderId: string; onClose: 
 	};
 
 	const total = folder?.assets.length ?? 0;
+	const hasMore = folder?.next != null;
 	return (
 		<Modal title={t.seams.title} onClose={onClose} wide>
 			<p className="text-sm leading-6 text-muted">{t.seams.intro}</p>
-			{folder?.truncated && <p className="mt-3 rounded-xl bg-notice px-3 py-2 text-sm">{t.seams.truncated(SEAM_SCAN_MAX)}</p>}
+			{hasMore && <p className="mt-3 rounded-xl bg-notice px-3 py-2 text-sm">{t.seams.batches(SEAM_SCAN_BATCH)}</p>}
 			{error && <p className="mt-3 text-sm text-danger">{error}</p>}
 			{notice && <p className="mt-3 rounded-xl bg-notice px-3 py-2 text-sm">{notice}</p>}
 
@@ -191,17 +215,24 @@ export function SeamsDialog({ folderId, onClose }: { folderId: string; onClose: 
 				</div>
 			)}
 
-			<div className="mt-5 flex justify-end gap-2">
+			<div className="mt-5 flex flex-wrap justify-end gap-2">
 				{phase === "scanning" ? (
 					<button className="btn" onClick={stop}>{t.seams.stop}</button>
 				) : (
 					<button className="btn" onClick={onClose}>{t.common.close}</button>
 				)}
 				{phase === "ready" && (
-					<button className="btn-primary" disabled={!folder || total < 2} onClick={start}>{t.seams.start}</button>
+					<button className="btn-primary" disabled={!folder || total < 2} onClick={() => start()}>{t.seams.start}</button>
 				)}
 				{phase === "done" && (
-					<button className="btn-primary" disabled={total < 2 || !!joining} onClick={start}>{t.seams.rescan}</button>
+					<>
+						<button className={hasMore ? "btn" : "btn-primary"} disabled={total < 2 || !!joining || loadingMore} onClick={() => start()}>{t.seams.rescan}</button>
+						{hasMore && (
+							<button className="btn-primary" disabled={!!joining || loadingMore} onClick={() => void continueScan()}>
+								{loadingMore ? t.seams.loadingMore : t.seams.continue}
+							</button>
+						)}
+					</>
 				)}
 			</div>
 		</Modal>

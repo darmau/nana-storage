@@ -513,7 +513,7 @@ export const zhCN = {
 		menu: "查找可拼接照片…",
 		title: "查找水平碎片",
 		intro: "只分析当前文件夹（不含子文件夹）的缩略图，寻找可以左右拼接的照片。计算在这台设备上完成，扫描不会修改照片。",
-		photos: (n: number) => `当前文件夹有 ${fmtNumber(n)} 张可分析照片。`,
+		photos: (n: number) => `已加载 ${fmtNumber(n)} 张可分析照片。`,
 		tooFew: "至少需要两张照片才能开始。",
 		start: "开始扫描",
 		scanning: (done: number, total: number) => `正在分析 ${fmtNumber(done)} / ${fmtNumber(total)}`,
@@ -528,7 +528,9 @@ export const zhCN = {
 		started: "已开始拼接，处理完成后原照片会移进回收站。",
 		showMore: "显示更多",
 		rescan: "重新扫描",
-		truncated: (max: number) => `照片较多，本次只分析前 ${fmtNumber(max)} 张。`,
+		continue: "继续扫描",
+		loadingMore: "正在读取下一批…",
+		batches: (max: number) => `照片较多，将分批扫描，每批最多 ${fmtNumber(max)} 张；继续时会连同已扫描照片一起匹配。`,
 	},
 	/** 文件夹里没处理完的项 */
 	unfinished: {

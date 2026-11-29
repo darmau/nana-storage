@@ -1,6 +1,6 @@
 /** 水平碎片检测的算法版本。修改采样或评分规则时递增，浏览器缓存随之失效。 */
 export const SEAM_MODEL = 1;
-export const SEAM_SCAN_MAX = 2000;
+export const SEAM_SCAN_BATCH = 2000;
 export const SEAM_MIN_SCORE = 0.62;
 
 const SAMPLES = 128;
