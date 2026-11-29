@@ -41,6 +41,7 @@ import {
 	IconTrash,
 } from "../ui/icons";
 import { FolderPeople } from "../people/FolderPeople";
+import { SeamsDialog } from "../seams/SeamsDialog";
 import { personQuery } from "../people/model";
 import { uploadMenuItems } from "../upload/picker";
 import { Slideshow } from "../viewer/Slideshow";
@@ -358,6 +359,7 @@ export function FoldersPage() {
 			void navigate({ to: "/folders/$folderId", params: { folderId: parent } });
 		});
 	const [moving, setMoving] = useState<FolderChild | null>(null);
+	const [seamsOpen, setSeamsOpen] = useState(false);
 	type CoverTarget = { id: string; name: string; cover_asset_id: string | null };
 	const [coverFor, setCoverFor] = useState<CoverTarget | null>(null);
 	const coverItem = (f: CoverTarget) => ({ label: t.folders.coverMenu, icon: <IconPhotos size={18} />, onSelect: () => setCoverFor(f) });
@@ -414,15 +416,16 @@ export function FoldersPage() {
 					{/* 上传在顶栏的“上传”里（在文件夹页面会传到这个文件夹），这里不重复 */}
 					<PageActions
 						actions={[{ label: t.folders.newFolder, icon: <IconPlus size={18} />, onSelect: create }]}
-						menu={
-							current
+						menu={[
+							{ label: t.seams.menu, icon: <IconPhotos size={18} />, onSelect: () => setSeamsOpen(true) },
+							...(current
 								? [
 										{ label: t.folders.renameFolder, icon: <IconEdit size={18} />, onSelect: rename },
 										coverItem(current),
 										{ label: t.folders.deleteFolder, icon: <IconTrash size={18} />, danger: true, onSelect: remove },
 									]
-								: []
-						}
+								: []),
+						]}
 					/>
 				</div>
 			</div>
@@ -472,6 +475,7 @@ export function FoldersPage() {
 					}}
 				/>
 			)}
+			{seamsOpen && <SeamsDialog folderId={folderId} onClose={() => setSeamsOpen(false)} />}
 			{!!pending?.items.length && <UnfinishedNotice items={pending.items} />}
 			<LibraryList
 				key={listKey}
