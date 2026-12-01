@@ -16,8 +16,11 @@ import type { AssetDetail } from "../viewer/types";
  * 缩略图在本机用 <video> + canvas 抽帧生成，不经过服务端、没有容器费用；只有提交才建任务。
  */
 
-/** 时间轴上一排生成几帧缩略图（按视频时长，4–12 帧，约每秒一帧）。 */
-const filmstripFrames = (durationMs: number) => Math.min(12, Math.max(4, Math.round(durationMs / 1000)));
+/** 时间轴缩略图的固定显示高度，以及 4x 抽帧高度（兼顾高分屏清晰度与内存）。 */
+const FILMSTRIP_HEIGHT = 72;
+const THUMB_CAPTURE_HEIGHT = FILMSTRIP_HEIGHT * 4;
+/** 按视频时长生成 8–20 帧；长视频提高抽帧密度，方便更精确地选择封面。 */
+const filmstripFrames = (durationMs: number) => Math.min(20, Math.max(8, Math.round(durationMs / 750)));
 
 export function LivePhotoPage() {
 	const { assetId } = useParams({ from: "/live/$assetId" });
@@ -52,13 +55,13 @@ export function LivePhotoPage() {
 			const dur = v.duration;
 			if (!Number.isFinite(dur) || dur <= 0) return;
 			const n = filmstripFrames(dur * 1000);
-			// 画布比例和视频一致，抽帧时不会被压扁 / 拉长；高度按 2x（时间轴高 70px）
+			// 保持原始宽高比；以 4x 显示尺寸抽帧，避免高分屏上的缩略图模糊。
 			const vw = v.videoWidth;
 			const vh = v.videoHeight;
 			const ratio = vw && vh ? vw / vh : 16 / 9;
 			setAspect(ratio);
 			const canvas = document.createElement("canvas");
-			const H = 140;
+			const H = Math.min(THUMB_CAPTURE_HEIGHT, vh || THUMB_CAPTURE_HEIGHT);
 			canvas.height = H;
 			canvas.width = Math.max(1, Math.round(H * ratio));
 			const ctx = canvas.getContext("2d");
@@ -76,7 +79,7 @@ export function LivePhotoPage() {
 				if (cancelled) return;
 				try {
 					ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
-					out.push({ t: t * 1000, url: canvas.toDataURL("image/jpeg", 0.6) });
+					out.push({ t: t * 1000, url: canvas.toDataURL("image/jpeg", 0.85) });
 				} catch {
 					// 这一帧解码失败就跳过，时间轴仍然能用（进度条）
 				}
@@ -165,21 +168,23 @@ export function LivePhotoPage() {
 
 			<div className="shrink-0 px-[max(1rem,var(--safe-left))] pb-[max(1rem,var(--safe-bottom))] pt-3">
 				{thumbs.length > 0 && (
-					<div className="mb-3 grid w-full gap-1" style={{ gridTemplateColumns: `repeat(${thumbs.length}, minmax(0, 1fr))` }}>
-						{thumbs.map((th) => (
-							<button
-								key={th.t}
-								type="button"
-								aria-label={formatDuration(th.t)}
-								onClick={() => scrub(th.t)}
-								style={{ aspectRatio: String(aspect) }}
-								className={`relative overflow-hidden rounded-md ring-2 transition ${
-									Math.abs(atMs - th.t) <= durationMs / filmstripFrames(durationMs) / 2 ? "ring-accent" : "ring-transparent opacity-70 hover:opacity-100"
-								}`}
-							>
-								<img src={th.url} alt="" className="h-full w-full object-cover" />
-							</button>
-						))}
+					<div className="mb-3 w-full overflow-x-auto overscroll-x-contain" style={{ height: FILMSTRIP_HEIGHT }}>
+						<div className="flex h-full min-w-full gap-1">
+							{thumbs.map((th) => (
+								<button
+									key={th.t}
+									type="button"
+									aria-label={formatDuration(th.t)}
+									onClick={() => scrub(th.t)}
+									style={{ aspectRatio: String(aspect) }}
+									className={`relative h-full shrink-0 overflow-hidden rounded-md ring-2 ring-inset transition ${
+										Math.abs(atMs - th.t) <= durationMs / thumbs.length / 2 ? "ring-accent" : "ring-transparent opacity-70 hover:opacity-100"
+									}`}
+								>
+									<img src={th.url} alt="" className="h-full w-full object-cover" draggable={false} />
+								</button>
+							))}
+						</div>
 					</div>
 				)}
 				<input
