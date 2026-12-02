@@ -24,6 +24,7 @@ import { stacks } from "./stacks";
 import { timeline } from "./timeline";
 import { cleanupStaleUploads, uploads } from "./uploads";
 import { instagram } from "./instagram";
+import { imageImport } from "./imageImport";
 import { livephoto } from "./livephoto";
 
 export { Processor } from "./processor";
@@ -69,6 +70,7 @@ api.get("/sync", async (c) => {
 
 api.route("/uploads", uploads);
 api.route("/imports/instagram", instagram);
+api.route("/imports/image", imageImport);
 api.route("/a", files);
 api.route("/timeline", timeline);
 api.route("/stacks", stacks);

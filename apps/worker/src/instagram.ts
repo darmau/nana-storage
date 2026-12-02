@@ -10,6 +10,7 @@ import {
 import { ensureFolderPath } from "./folders";
 import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
+import { hex, readCapped } from "./remote";
 import { sniff } from "./sniff";
 import { ulid } from "./ulid";
 import { existingAsset } from "./uploads";
@@ -138,36 +139,6 @@ export function parseEmbed(html: string, shortcode: string): PostImages | null {
 	return { username, mediaId: media.id, images: images.slice(0, INSTAGRAM_MAX_ITEMS), videos };
 }
 
-/** 读响应体，超过 max 字节就放弃（不信任 Content-Length）。 */
-async function readCapped(res: Response, max: number): Promise<Uint8Array | null> {
-	const declared = Number(res.headers.get("content-length"));
-	if (declared > max) {
-		await res.body?.cancel();
-		return null;
-	}
-	if (!res.body) return new Uint8Array();
-	const reader = res.body.getReader();
-	const chunks: Uint8Array[] = [];
-	let total = 0;
-	for (;;) {
-		const { done, value } = await reader.read();
-		if (done) break;
-		total += value.byteLength;
-		if (total > max) {
-			await reader.cancel();
-			return null;
-		}
-		chunks.push(value);
-	}
-	const out = new Uint8Array(total);
-	let at = 0;
-	for (const c of chunks) {
-		out.set(c, at);
-		at += c.byteLength;
-	}
-	return out;
-}
-
 const outbound = (url: string, accept: string) =>
 	fetch(url, {
 		headers: { "User-Agent": UA, Accept: accept, "Accept-Language": "en-US,en;q=0.9" },
@@ -245,8 +216,6 @@ const ItemBody = z.object({
 	takenAt: z.number().int().nonnegative(),
 	tzOffsetMin: z.number().int().min(-14 * 60).max(14 * 60),
 });
-
-const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 instagram.post("/item", async (c) => {
 	const body = ItemBody.parse(await c.req.json());

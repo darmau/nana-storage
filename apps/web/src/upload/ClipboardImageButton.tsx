@@ -1,13 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
-import { errorText } from "../api";
+import { api, errorText } from "../api";
 import { t } from "../i18n";
+import { invalidateLibrary } from "../library/actions";
+import { armLibrarySync } from "../library/sync";
 import { alertDialog } from "../ui/confirm";
 import { IconLink } from "../ui/icons";
-import { downloadImage, parseImageUrl } from "./clipboard";
-import { uploadTo } from "./picker";
+import { parseImageUrl } from "./clipboard";
 
-/** 文件夹页：读取剪贴板里的图片地址，下载成 File 后复用普通上传队列。 */
+/** 文件夹页：把剪贴板里的图片地址交给 Worker 下载、入库和创建处理任务。 */
 export function ClipboardImageButton({ folderId }: { folderId: string | null }) {
 	const qc = useQueryClient();
 	const [busy, setBusy] = useState(false);
@@ -29,8 +30,13 @@ export function ClipboardImageButton({ folderId }: { folderId: string | null }) 
 				return;
 			}
 			try {
-				const file = await downloadImage(url);
-				await uploadTo(qc, folderId, [file], { keepStructure: false });
+				const result = await api<{ status: "imported" | "duplicate" }>("/imports/image", {
+					method: "POST",
+					json: { url: url.href, folderId, tzOffsetMin: -new Date().getTimezoneOffset() },
+				});
+				invalidateLibrary(qc);
+				armLibrarySync();
+				if (result.status === "duplicate") await alertDialog(t.upload.clipboardAdd, t.upload.clipboardDuplicate);
 			} catch (e) {
 				await alertDialog(t.upload.clipboardAdd, errorText(e));
 			}
@@ -39,7 +45,7 @@ export function ClipboardImageButton({ folderId }: { folderId: string | null }) 
 		}
 	};
 
-	const label = busy ? t.upload.clipboardDownloading : t.upload.clipboardAdd;
+	const label = busy ? t.upload.clipboardImporting : t.upload.clipboardAdd;
 	return (
 		<button type="button" className="btn max-sm:h-11 max-sm:w-11 max-sm:px-0" aria-label={label} title={t.upload.clipboardAdd} aria-busy={busy} disabled={busy} onClick={() => void add()}>
 			<IconLink size={18} />
