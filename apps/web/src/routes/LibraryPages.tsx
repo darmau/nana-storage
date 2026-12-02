@@ -44,6 +44,7 @@ import { FolderPeople } from "../people/FolderPeople";
 import { SeamsDialog } from "../seams/SeamsDialog";
 import { personQuery } from "../people/model";
 import { uploadMenuItems } from "../upload/picker";
+import { ClipboardImageButton } from "../upload/ClipboardImageButton";
 import { Slideshow } from "../viewer/Slideshow";
 import {
 	FOLDER_SORTS,
@@ -413,7 +414,8 @@ export function FoldersPage() {
 					<SortMenuButton sort={sort} />
 					<ViewToggle view={view} />
 					<SlideshowButton key={listKey} source={source} />
-					{/* 上传在顶栏的“上传”里（在文件夹页面会传到这个文件夹），这里不重复 */}
+					<ClipboardImageButton folderId={folderId === "root" ? null : folderId} />
+					{/* 文件选择在顶栏的“上传”里（在文件夹页面会传到这个文件夹），这里不重复 */}
 					<PageActions
 						actions={[{ label: t.folders.newFolder, icon: <IconPlus size={18} />, onSelect: create }]}
 						menu={[

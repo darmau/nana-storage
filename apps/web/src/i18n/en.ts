@@ -103,6 +103,12 @@ export const en: Messages = {
 		menuFilesHere: "Upload files here…",
 		menuDirHere: "Upload folder here…",
 		menuInstagram: "Import from Instagram…",
+		clipboardAdd: "Add from clipboard",
+		clipboardDownloading: "Downloading…",
+		clipboardReadFailed: "Couldn't read the clipboard. Allow clipboard access and try again.",
+		clipboardInvalid: "The clipboard doesn't contain a valid image URL. Copy an image address starting with http:// or https://.",
+		clipboardDownloadFailed: "Couldn't download the image. Check that the URL is publicly accessible and the site allows cross-origin browser downloads.",
+		clipboardNotImage: "The URL didn't return a supported image.",
 		igTitle: "Import from Instagram",
 		igHint: (folder: string) =>
 			`Paste a link to a public post. The original images are saved to the "${folder}" folder, named account-date-number. Videos aren't imported.`,

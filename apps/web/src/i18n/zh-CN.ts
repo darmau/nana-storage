@@ -100,6 +100,12 @@ export const zhCN = {
 		menuFilesHere: "上传文件到这里…",
 		menuDirHere: "上传文件夹到这里…",
 		menuInstagram: "从 Instagram 导入…",
+		clipboardAdd: "从剪贴板添加",
+		clipboardDownloading: "正在下载…",
+		clipboardReadFailed: "无法读取剪贴板。请允许访问剪贴板后重试。",
+		clipboardInvalid: "剪贴板里没有有效的图片链接。请先复制以 http:// 或 https:// 开头的图片地址。",
+		clipboardDownloadFailed: "图片下载失败。请确认链接有效、允许公开访问，并且网站允许浏览器跨域下载。",
+		clipboardNotImage: "链接返回的不是支持的图片。",
 		/** 从 Instagram 导入（upload/instagram.tsx） */
 		igTitle: "从 Instagram 导入",
 		igHint: (folder: string) => `粘贴一个公开帖子的链接，图片原图会存进“${folder}”文件夹，文件名是“账户名-日期-编号”。视频不导入。`,
