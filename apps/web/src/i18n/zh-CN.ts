@@ -353,6 +353,17 @@ export const zhCN = {
 		minutes: (n: number) => `${n} 分钟`,
 		shuffle: "随机",
 	},
+	kaleidoscope: {
+		dialog: "万花筒",
+		empty: "这里没有可以展示的照片。",
+		exit: "退出万花筒",
+		exitTitle: "退出（Esc）",
+		play: "继续更新",
+		pause: "暂停更新",
+		playTitle: "继续更新（空格）",
+		pauseTitle: "暂停更新（空格）",
+		count: (n: number, more: boolean) => `随机拼贴 · ${n}${more ? "+" : ""} 张`,
+	},
 	/** 查看器的信息面板 */
 	info: {
 		title: "信息",

@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { Link, Outlet, createRootRoute, createRoute, createRouter, useNavigate, useRouterState } from "@tanstack/react-router";
-import { lazy, Suspense, useEffect } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { t } from "./i18n";
 import { ContextMenuHost, openMenuAt } from "./ui/ContextMenu";
 import { pageTransition } from "./ui/motion";
@@ -20,6 +20,8 @@ import { UploadDoneToast } from "./upload/UploadDoneToast";
 import { openInstagramImport } from "./upload/instagram";
 import { UploadPicker, uploadMenuItems } from "./upload/picker";
 import { ProgressRing, UploadWatcher, useUploadProgress } from "./upload/UploadStatus";
+import { Kaleidoscope } from "./viewer/Kaleidoscope";
+import { useKaleidoscopeSource } from "./viewer/kaleidoscopeScope";
 import {
 	IconAlbum,
 	IconArchive,
@@ -29,6 +31,7 @@ import {
 	IconCompass,
 	IconFolder,
 	IconHeart,
+	IconKaleidoscope,
 	IconLibrary,
 	IconLink,
 	IconLogo,
@@ -104,6 +107,11 @@ function Layout() {
 		]);
 	// 上传在后台进行，切换页面不受影响；顶栏按钮显示进度
 	const uploadPct = useUploadProgress();
+	const kaleidoscopeSource = useKaleidoscopeSource();
+	const [kaleidoscope, setKaleidoscope] = useState(kaleidoscopeSource);
+	const kaleidoscopeKey = kaleidoscopeSource ? JSON.stringify([kaleidoscopeSource.key, kaleidoscopeSource.path]) : "";
+	// 切换范围（包括筛选和排序）时关闭旧模式，重新进入时一定读取当前范围。
+	useEffect(() => setKaleidoscope(null), [kaleidoscopeKey]);
 	// 外壳已经画出来了：撤掉 index.html 的启动画面，之后由各页的骨架屏接手
 	useEffect(hideSplash, []);
 
@@ -117,6 +125,18 @@ function Layout() {
 				{/* 唯一的搜索框（桌面）：输入就跳到探索页显示结果；手机顶栏放不下，搜索框在探索页里 */}
 				<SearchBox className="hidden h-11 max-w-2xl flex-1 md:flex" />
 				<div className="ml-auto flex items-center gap-1">
+					{kaleidoscopeSource && (
+						<button
+							type="button"
+							className="btn hidden sm:inline-flex"
+							aria-label={t.kaleidoscope.dialog}
+							title={t.kaleidoscope.dialog}
+							onClick={() => setKaleidoscope(kaleidoscopeSource)}
+						>
+							<IconKaleidoscope size={18} />
+							<span className="sr-only sm:not-sr-only">{t.kaleidoscope.dialog}</span>
+						</button>
+					)}
 					<button type="button" className="btn hidden sm:inline-flex" aria-haspopup="menu" onClick={openUploadMenu}>
 						<IconUpload size={18} />
 						{t.nav.upload}
@@ -138,6 +158,7 @@ function Layout() {
 				</div>
 			</header>
 
+			{kaleidoscope && <Kaleidoscope source={kaleidoscope} onClose={() => setKaleidoscope(null)} />}
 			<ConnectionBanner />
 			<GuardBanner />
 			<UploadWatcher />

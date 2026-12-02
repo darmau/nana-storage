@@ -545,6 +545,20 @@ library.post("/albums/:id/remove", async (c) => {
 
 // ---------------------------------------------------------------- 收藏 / 归档 / 回收站
 
+/** 顶栏万花筒的“全部照片”：和时间线一样不含归档，但展开连拍 / 相似照片，逐张随机展示。 */
+library.get("/kaleidoscope/assets", async (c) =>
+	c.json(
+		await page(
+			c.env,
+			`SELECT ${ITEM_COLUMNS} FROM assets a INDEXED BY assets_timeline
+			 WHERE a.deleted_at IS NULL AND a.status = 'ready' AND a.archived = 0
+			 ORDER BY a.taken_at DESC, a.id DESC`,
+			[],
+			offsetOf(c.req.query("offset")),
+		),
+	),
+);
+
 library.get("/favorites/assets", async (c) =>
 	c.json(
 		await page(

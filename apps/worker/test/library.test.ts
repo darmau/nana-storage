@@ -308,6 +308,18 @@ describe("favorites, trash and batch", () => {
 		expect((await call("GET", "/recent/assets")).json.items.map((i: unknown[]) => i[0])).toEqual([id(3), id(1)]);
 	});
 
+	it("lists every unarchived photo for kaleidoscope without folding bursts", async () => {
+		await seed(1);
+		await seed(2);
+		await seed(3);
+		await env.DB.prepare("UPDATE assets SET burst_id = 'BURST1' WHERE id IN (?, ?)").bind(id(1), id(2)).run();
+		await call("POST", "/assets/batch", { action: "archive", ids: [id(2)], value: true });
+		await call("POST", "/assets/batch", { action: "trash", ids: [id(3)], value: true });
+		expect((await call("GET", "/kaleidoscope/assets")).json.items.map((i: unknown[]) => i[0])).toEqual([id(1)]);
+		await call("POST", "/assets/batch", { action: "archive", ids: [id(2)], value: false });
+		expect((await call("GET", "/kaleidoscope/assets")).json.items.map((i: unknown[]) => i[0])).toEqual([id(2), id(1)]);
+	});
+
 	it("trash hides from the timeline; restore brings it back", async () => {
 		await seed(1);
 		await call("POST", "/assets/batch", { action: "trash", ids: [id(1)] });

@@ -95,6 +95,15 @@ export const IconGrid = icon(
 		<rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
 	</>,
 );
+/** 万花筒：大小不同的照片拼格 */
+export const IconKaleidoscope = icon(
+	<>
+		<rect x="3" y="3" width="10" height="8" rx="1.5" />
+		<rect x="15" y="3" width="6" height="13" rx="1.5" />
+		<rect x="3" y="13" width="10" height="8" rx="1.5" />
+		<path d="M15 18h6v3h-6z" />
+	</>,
+);
 export const IconList = icon(<path d="M9 6h11M9 12h11M9 18h11M4 6h.01M4 12h.01M4 18h.01" />);
 /** 排序：上下两个箭头 */
 export const IconSort = icon(<path d="M7 4v16M3.5 7.5 7 4l3.5 3.5M17 20V4M13.5 16.5 17 20l3.5-3.5" />);

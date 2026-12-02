@@ -360,6 +360,17 @@ export const en: Messages = {
 		minutes: (n: number) => `${n} min`,
 		shuffle: "Shuffle",
 	},
+	kaleidoscope: {
+		dialog: "Kaleidoscope",
+		empty: "There are no photos to show here.",
+		exit: "Exit kaleidoscope",
+		exitTitle: "Exit (Esc)",
+		play: "Resume updates",
+		pause: "Pause updates",
+		playTitle: "Resume updates (Space)",
+		pauseTitle: "Pause updates (Space)",
+		count: (n: number, more: boolean) => `Random collage · ${fmtNumber(n)}${more ? "+" : ""} ${n === 1 && !more ? "photo" : "photos"}`,
+	},
 	info: {
 		title: "Info",
 		close: "Close info",
