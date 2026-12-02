@@ -19,7 +19,7 @@ import {
 	type CropBox,
 	type JobKind,
 } from "@nana/shared";
-import { compressedKey, compressible } from "./compress";
+import { compressedKey, compressedMime, compressible } from "./compress";
 import { DERIVED_FILES, derivedKey } from "./derived";
 import { guardStub } from "./guard";
 import { CLAIMABLE_SQL, DEVICE_KINDS, requeueAfterDevice, settleJob, type JobRow } from "./jobs";
@@ -101,8 +101,8 @@ export interface DevicePlan {
 	meta: string[];
 	/** 普通视频：设备按自己读到的时长决定是否转码（不超过 maxDurationMs） */
 	transcode: { fileId: string; maxDurationMs: number } | null;
-	/** 原图压缩：参数和容器路径一样（shared 的 COMPRESS_*），压缩了就上传到 outputs.compressed。旧版设备端没有这一项（任务会失败，更新设备端即可） */
-	compress: { fileId: string; quality: number; minSaving: number; maxBytes: number; maxDiff: number; maxPixels: number } | null;
+	/** 原图压缩：参数和容器路径一样（shared 的 COMPRESS_*），压缩了就上传到 outputs.compressed。outputMime 用于上传时的 Content-Type。 */
+	compress: { fileId: string; quality: number; minSaving: number; maxBytes: number; maxDiff: number; maxPixels: number; outputMime: "image/jpeg" | "image/webp" } | null;
 	/** 要上传的派生文件：名字 → R2 key */
 	outputs: Partial<Record<OutputName, string>>;
 	info: DeviceJobInfo;
@@ -193,8 +193,9 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 				minSaving: COMPRESS_MIN_SAVING,
 				maxBytes: COMPRESS_MAX_BYTES,
 				maxDiff: COMPRESS_MAX_DIFF,
-				// 缩小分辨率的上限（0 不缩小）；旧版设备端忽略它时 compressAsset 发现没缩小，任务失败
+				// JPEG 的缩小上限；PNG 忽略它并输出同尺寸 WebP
 				maxPixels: original.compress_target ?? 0,
+				outputMime: compressedMime(original.mime),
 			};
 			plan.outputs.compressed = compressedKey(job);
 		}
@@ -262,6 +263,8 @@ const CompressResult = z.object({
 			sha256: Sha,
 			size: z.number().int().positive(),
 			crc32: z.number().int().nonnegative(),
+			/** PNG 必须明确报告 image/webp；旧版设备端缺省只兼容 JPEG */
+			mime: z.enum(["image/jpeg", "image/webp"]).optional(),
 			width: z.number().int().positive().optional(),
 			height: z.number().int().positive().optional(),
 		})
@@ -377,11 +380,18 @@ async function loadClaim(env: Env, jobId: string, token: number): Promise<JobRow
 
 const claimLost = { error: "claim lost" } as const;
 
-/** 计划里这个名字的输出 key（必须和设备拿到的一致：期间被旋转过，版本号变了，旧结果不能写到新 key 上）。 */
-async function outputKey(env: Env, job: JobRow, name: string, expected: string | undefined): Promise<string | null> {
+/** 计划里这个名字的输出 key 和 MIME（必须和设备拿到的一致，旧结果不能写到新 key 上）。 */
+async function outputFile(env: Env, job: JobRow, name: string, expected: string | undefined): Promise<{ key: string; mime: string } | null> {
 	if (!Object.hasOwn(OUTPUT_FILES, name)) return null;
-	const key = (await planJob(env, job)).outputs[name as OutputName];
-	return key && key === expected ? key : null;
+	const plan = await planJob(env, job);
+	const key = plan.outputs[name as OutputName];
+	if (!key || key !== expected) return null;
+	const mime = name === "compressed" ? plan.compress?.outputMime : undefined;
+	return { key, mime: mime ?? OUTPUT_FILES[name as OutputName].mime };
+}
+
+async function outputKey(env: Env, job: JobRow, name: string, expected: string | undefined): Promise<string | null> {
+	return (await outputFile(env, job, name, expected))?.key ?? null;
 }
 
 export const device = new Hono<AppEnv>()
@@ -494,16 +504,15 @@ export const device = new Hono<AppEnv>()
 		const env = c.env;
 		const job = await loadClaim(env, c.req.param("id"), Token.parse(c.req.query("t")));
 		if (!job) return c.json(claimLost, 409);
-		const name = c.req.param("name");
-		const key = await outputKey(env, job, name, c.req.query("key"));
-		if (!key) return c.json({ error: "output not in plan" }, 409);
+		const output = await outputFile(env, job, c.req.param("name"), c.req.query("key"));
+		if (!output) return c.json({ error: "output not in plan" }, 409);
 		const length = Number(c.req.header("content-length"));
 		const body = c.req.raw.body;
 		if (!body || !Number.isInteger(length) || length <= 0 || length > SINGLE_PUT_MAX) return c.json({ error: "bad length" }, 400);
 		const fixed = new FixedLengthStream(length);
 		const [, written] = await Promise.all([
 			body.pipeTo(fixed.writable),
-			env.PHOTOS.put(key, fixed.readable, { httpMetadata: { contentType: OUTPUT_FILES[name as OutputName].mime } }),
+			env.PHOTOS.put(output.key, fixed.readable, { httpMetadata: { contentType: output.mime } }),
 		]);
 		return c.json({ size: written.size });
 	})
@@ -511,11 +520,10 @@ export const device = new Hono<AppEnv>()
 		const env = c.env;
 		const job = await loadClaim(env, c.req.param("id"), Token.parse(c.req.query("t")));
 		if (!job) return c.json(claimLost, 409);
-		const name = c.req.param("name");
-		const key = await outputKey(env, job, name, c.req.query("key"));
-		if (!key) return c.json({ error: "output not in plan" }, 409);
+		const output = await outputFile(env, job, c.req.param("name"), c.req.query("key"));
+		if (!output) return c.json({ error: "output not in plan" }, 409);
 		const { size } = z.object({ size: z.number().int().positive().max(DEVICE_OUTPUT_MAX_BYTES) }).parse(await c.req.json());
-		const mpu = await env.PHOTOS.createMultipartUpload(key, { httpMetadata: { contentType: OUTPUT_FILES[name as OutputName].mime } });
+		const mpu = await env.PHOTOS.createMultipartUpload(output.key, { httpMetadata: { contentType: output.mime } });
 		return c.json({ uploadId: mpu.uploadId, partBytes: UPLOAD_PART_BYTES, parts: Math.ceil(size / UPLOAD_PART_BYTES) });
 	})
 	.put("/jobs/:id/out/:name/mpu/:uploadId/:n", async (c) => {

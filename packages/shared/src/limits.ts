@@ -312,8 +312,8 @@ export const FACE_REVIEW_MAX = 30;
 // ---------------------------------------------------------------- 原图压缩（整理 › 原图压缩，src/compress.ts）
 
 /**
- * JPEG 原件按这个质量重新编码（libvips + libjpeg-turbo，Huffman 优化）。尺寸不变，色度抽样跟原图（4:2:0 的保持 4:2:0，其余 4:4:4），
- * 元数据段（EXIF 含厂商 MakerNote 和缩略图、XMP、ICC、IPTC）逐字节原样搬过去。
+ * JPEG 原件按这个质量重新编码（libvips + libjpeg-turbo，Huffman 优化），PNG 按同样的质量转成同尺寸 WebP（保留透明通道）。
+ * JPEG 尺寸不变，色度抽样跟原图（4:2:0 的保持 4:2:0，其余 4:4:4），元数据段（EXIF 含厂商 MakerNote 和缩略图、XMP、ICC、IPTC）逐字节原样搬过去。
  * 90 在照片上肉眼看不出差别（放大到 100% 也很难分辨）；体积取决于每像素的码率，不是固定的 MB 数：
  * 原图 Q95–100 的通常能省 50–75%，本来就是 Q90 左右的几乎省不了（按 COMPRESS_MIN_SAVING 跳过）。
  */
@@ -334,19 +334,19 @@ export const COMPRESS_TIMEOUT_MS = 3 * 60_000;
 /** 压缩后的图和原图缩到长边 1024 后，逐像素平均差值（0–255）超过它就当作出错（任务失败，原图不动）。Q90 通常在 0.5 以下。 */
 export const COMPRESS_MAX_DIFF = 2;
 /**
- * 压缩时可以顺便缩小分辨率（原图压缩页上选，按百万像素）：超过所选像素数的按比例缩到不超过它，不放大。
- * 只重新编码省不了多少的（not-smaller）、已经压缩过的照片也能再缩小；带附图、不是普通 JPEG 的照样不处理。
- * 缩小后原图的像素尺寸变了，assets.width / height 跟着改，EXIF 里的像素尺寸也改成新的。
+ * JPEG 压缩时可以顺便缩小分辨率（原图压缩页上选，按百万像素）：超过所选像素数的按比例缩到不超过它，不放大。
+ * 只重新编码省不了多少的（not-smaller）、已经压缩过的 JPEG 也能再缩小；带附图、不是普通 JPEG 的照样不处理。
+ * PNG 始终转成同尺寸 WebP，不应用这个上限。JPEG 缩小后 assets.width / height 跟着改，EXIF 里的像素尺寸也改成新的。
  */
 export const COMPRESS_TARGET_PIXELS = [24_000_000, 16_000_000, 12_000_000] as const;
 /**
- * 不压缩的原因（asset_files.compress_skip，lib.mjs 的 compressTask 的 skipped）。前四种重新编码、缩小都不能处理；
- * not-smaller 只是不值得，选了缩小分辨率时还能再处理。迁移 0028 之前跳过的没有记原因（NULL）。
+ * 不压缩的原因（asset_files.compress_skip，lib.mjs 的 compressTask 的 skipped）。COMPRESS_HARD_SKIPS 里的原因重新编码、缩小都不能处理；
+ * not-smaller 只是不值得，JPEG 选了缩小分辨率时还能再处理。迁移 0028 之前跳过的没有记原因（NULL）。
  */
-export const COMPRESS_SKIP_REASONS = ["not-jpeg", "colourspace", "extra-data", "too-large", "not-smaller"] as const;
+export const COMPRESS_SKIP_REASONS = ["not-jpeg", "colourspace", "extra-data", "animated", "too-large", "not-smaller"] as const;
 export type CompressSkipReason = (typeof COMPRESS_SKIP_REASONS)[number];
 /** 缩小分辨率也处理不了的原因。 */
-export const COMPRESS_HARD_SKIPS: readonly CompressSkipReason[] = ["not-jpeg", "colourspace", "extra-data", "too-large"];
+export const COMPRESS_HARD_SKIPS: readonly CompressSkipReason[] = ["not-jpeg", "colourspace", "extra-data", "animated", "too-large"];
 
 // ---------------------------------------------------------------- 拼接与切割（src/compose.ts）
 

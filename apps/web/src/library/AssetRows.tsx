@@ -49,7 +49,7 @@ export function AssetRows({
 	details: (ItemDetail | undefined)[];
 	/** 整理 › 细节不足：和 items 一一对应的预览 WebP 字节数，显示在尺寸列下面 */
 	previews?: number[];
-	/** 整理 › 细节不足：和 items 一一对应的文件夹路径（根目录是空串），显示在名称下面 */
+	/** 整理 › 细节不足 / 原图压缩：和 items 一一对应的文件夹路径（根目录是空串），显示在名称下面 */
 	paths?: string[];
 	months?: Bucket[];
 	hasMore: boolean;
@@ -175,7 +175,7 @@ const Row = memo(function Row({
 	const [failed, setFailed] = useState(false);
 	const taken = formatTakenShort(takenAt, tz);
 	const bytes = size ? formatBytes(size) : "";
-	// path 只在“细节不足”列表里有：undefined 是不显示（其它列表），空串是根目录
+	// path 只在“细节不足 / 原图压缩”列表里有：undefined 是不显示（其它列表），空串是根目录
 	const folder = path === undefined ? null : path || t.pickers.root;
 
 	// 触屏长按进入多选，和格子一样

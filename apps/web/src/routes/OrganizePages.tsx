@@ -108,7 +108,7 @@ const MIN_OPTIONS = [COMPRESS_MIN_BYTES / 1024 ** 2, 5, 10, 20, 50];
 /** 分辨率的选项：0 保持原尺寸，其余是像素上限（文案按“万像素”传） */
 const RESIZE_OPTIONS = [0, ...COMPRESS_TARGET_PIXELS];
 /** 原因的显示顺序：能靠缩小分辨率处理的在前 */
-const REASON_ORDER = ["not-smaller", "unknown", "extra-data", "not-jpeg", "colourspace", "too-large"];
+const REASON_ORDER = ["not-smaller", "unknown", "extra-data", "animated", "not-jpeg", "colourspace", "too-large"];
 
 type CompressView = "candidates" | "compressed" | "skipped";
 

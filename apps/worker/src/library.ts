@@ -51,18 +51,41 @@ export const offsetOf = (v: string | undefined) => {
 	return Number.isInteger(n) && n >= 0 ? n : 0;
 };
 
+/** 按条目所在的 folder_id 拼文件夹路径。文件夹表很小，整表读一次，不为每张图片单独查路径。 */
+async function folderPaths(env: Env, rows: { folder_id?: string | null }[]) {
+	if (!rows.length) return [];
+	const { results } = await env.DB.prepare("SELECT id, parent_id, name FROM folders").all<{ id: string; parent_id: string | null; name: string }>();
+	const folders = new Map(results.map((f) => [f.id, f]));
+	const cache = new Map<string | null, string>([[null, ""]]);
+	const pathOf = (folderId: string | null) => {
+		const cached = cache.get(folderId);
+		if (cached !== undefined) return cached;
+		const names: string[] = [];
+		let cur = folderId ? folders.get(folderId) : undefined;
+		for (let depth = 0; cur && depth < 64; depth++) {
+			names.unshift(cur.name);
+			cur = cur.parent_id ? folders.get(cur.parent_id) : undefined;
+		}
+		const path = names.join(" / ");
+		cache.set(folderId, path);
+		return path;
+	};
+	return rows.map((r) => pathOf(r.folder_id ?? null));
+}
+
 /**
  * 分页读取列表。withMonths：列表按拍摄时间倒序时，第一页（而且不止一页）顺带返回整个列表的每月张数，
  * 前端的拖动条据此知道总长度和月份位置。只有一页时前端从条目里自己算，不多查。
+ * paths：SQL 还需选出 a.folder_id，返回和 items 一一对应的文件夹路径（根目录是空串）。
  */
 export async function page(
 	env: Env,
 	sql: string,
 	binds: unknown[],
 	offset: number,
-	{ withMonths = false, details = false, monthsAsc = false } = {},
+	{ withMonths = false, details = false, monthsAsc = false, paths = false } = {},
 ) {
-	type Row = Parameters<typeof toItem>[0] & Partial<DetailRow>;
+	type Row = Parameters<typeof toItem>[0] & Partial<DetailRow> & { folder_id?: string | null };
 	const list = env.DB.prepare(`${sql} LIMIT ? OFFSET ?`).bind(...binds, PAGE + 1, offset);
 	// 第一页的每月张数和这一页放在同一个 batch 里（少一次往返）；只有一页时用不上，丢掉（最多多读 500 行）。
 	const [pageRes, monthsRes] =
@@ -79,7 +102,10 @@ export async function page(
 	const rows = results.slice(0, PAGE);
 	const items: TimelineItem[] = rows.map(toItem);
 	const next = results.length > PAGE ? offset + PAGE : null;
-	const extra = details ? { details: rows.map(toDetail) } : {};
+	const extra = {
+		...(details ? { details: rows.map(toDetail) } : {}),
+		...(paths ? { paths: await folderPaths(env, rows) } : {}),
+	};
 	if (!monthsRes || next === null) return { items, next, ...extra };
 	return { items, next, months: monthsRes.results as { month: string; count: number }[], ...extra };
 }

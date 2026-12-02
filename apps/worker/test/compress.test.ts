@@ -25,7 +25,7 @@ async function seed(
 		).bind(id(n), opts.kind ?? "photo", opts.width ?? 4, opts.height ?? 3, opts.previewTarget ?? null, opts.deleted ?? null),
 		env.DB.prepare(
 			"INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, sha256, original_name, created_at) VALUES (?, ?, 'original', ?, ?, ?, ?, ?, 0)",
-		).bind(`F${n}`, id(n), `o/${id(n)}/F${n}`, opts.mime ?? "image/jpeg", size, sha(n), `IMG_${n}.JPG`),
+		).bind(`F${n}`, id(n), `o/${id(n)}/F${n}`, opts.mime ?? "image/jpeg", size, sha(n), `IMG_${n}.${opts.mime === "image/png" ? "PNG" : "JPG"}`),
 	]);
 	await env.PHOTOS.put(`o/${id(n)}/F${n}`, "original");
 }
@@ -57,10 +57,12 @@ const fakeProcessor = () =>
 const shrink = (size: number, s: string): CompressOutput => ({ sha256: s, size, skipped: null, out: { sha256: "e".repeat(64), size: Math.floor(size / 4), crc32: 99 } });
 
 const original = (n: number) =>
-	env.DB.prepare("SELECT r2_key, size, sha256, crc32, compress_state, compress_skip, source_sha256, source_size FROM asset_files WHERE id = ?")
+	env.DB.prepare("SELECT r2_key, mime, original_name, size, sha256, crc32, compress_state, compress_skip, source_sha256, source_size FROM asset_files WHERE id = ?")
 		.bind(`F${n}`)
 		.first<{
 			r2_key: string;
+			mime: string;
+			original_name: string | null;
 			size: number;
 			sha256: string;
 			crc32: number | null;
@@ -87,7 +89,7 @@ describe("original compression", () => {
 		handlers.compress = real;
 	});
 
-	it("lists unprocessed JPEG originals above the threshold, largest first", async () => {
+	it("lists unprocessed JPEG and PNG originals above the threshold, largest first", async () => {
 		await seed(1, 30 * MB);
 		await seed(2, 70 * MB);
 		await seed(3, 1 * MB); // 低于最小值
@@ -95,15 +97,44 @@ describe("original compression", () => {
 		await seed(5, 90 * MB, { kind: "video", mime: "video/mp4" });
 		await seed(6, 80 * MB, { deleted: Date.now() });
 		await seed(7, 10 * MB);
+		await seed(8, 60 * MB, { mime: "image/png" });
+		await seed(9, 65 * MB, { mime: "image/webp" }); // 不是 PNG 转换前的格式，不列为候选
 
 		const all = await call("GET", "/compress/candidates");
-		expect(all.json.items.map((i: unknown[]) => i[0])).toEqual([id(2), id(1), id(7)]);
-		expect(all.json.details.map((d: unknown[]) => d[1])).toEqual([70 * MB, 30 * MB, 10 * MB]);
+		expect(all.json.items.map((i: unknown[]) => i[0])).toEqual([id(2), id(8), id(1), id(7)]);
+		expect(all.json.details.map((d: unknown[]) => d[1])).toEqual([70 * MB, 60 * MB, 30 * MB, 10 * MB]);
 
 		const big = await call("GET", `/compress/candidates?min=${20 * MB}`);
-		expect(big.json.items.map((i: unknown[]) => i[0])).toEqual([id(2), id(1)]);
+		expect(big.json.items.map((i: unknown[]) => i[0])).toEqual([id(2), id(8), id(1)]);
 		const summary = await call("GET", `/compress/summary?min=${20 * MB}`);
-		expect(summary.json).toMatchObject({ candidates: { count: 2, bytes: 100 * MB }, compressed: { count: 0 }, queued: 0 });
+		expect(summary.json).toMatchObject({ candidates: { count: 3, bytes: 160 * MB }, compressed: { count: 0 }, queued: 0 });
+	});
+
+	it("includes folder paths in candidate, compressed and skipped lists", async () => {
+		await env.DB.prepare("DELETE FROM folders").run();
+		await env.DB.batch([
+			env.DB.prepare("INSERT INTO folders (id, parent_id, name, created_at) VALUES ('CMP_FOLDER_ROOT', NULL, 'Trips', 0)"),
+			env.DB.prepare("INSERT INTO folders (id, parent_id, name, created_at) VALUES ('CMP_FOLDER_CHILD', 'CMP_FOLDER_ROOT', '2024', 0)"),
+		]);
+		await seed(1, 30 * MB);
+		await seed(2, 20 * MB);
+		await seed(3, 10 * MB);
+		await env.DB.batch([
+			env.DB.prepare("UPDATE assets SET folder_id = 'CMP_FOLDER_CHILD' WHERE id = ?").bind(id(1)),
+			env.DB.prepare("UPDATE assets SET folder_id = 'CMP_FOLDER_ROOT' WHERE id = ?").bind(id(2)),
+			env.DB.prepare("UPDATE asset_files SET compress_state = 1 WHERE id = 'F2'"),
+			env.DB.prepare("UPDATE asset_files SET compress_state = 2, compress_skip = 'not-smaller' WHERE id = 'F3'"),
+		]);
+
+		const candidates = await call("GET", "/compress/candidates");
+		expect(candidates.json.items.map((i: unknown[]) => i[0])).toEqual([id(1)]);
+		expect(candidates.json.paths).toEqual(["Trips / 2024"]);
+		const compressed = await call("GET", "/compress/done?state=compressed");
+		expect(compressed.json.items.map((i: unknown[]) => i[0])).toEqual([id(2)]);
+		expect(compressed.json.paths).toEqual(["Trips"]);
+		const skipped = await call("GET", "/compress/done?state=skipped");
+		expect(skipped.json.items.map((i: unknown[]) => i[0])).toEqual([id(3)]);
+		expect(skipped.json.paths).toEqual([""]);
 	});
 
 	it("replaces the original with the compressed file and remembers the source", async () => {
@@ -133,6 +164,48 @@ describe("original compression", () => {
 		// 重新上传压缩前的原文件仍然算重复
 		const check = await call("POST", "/uploads/check", { hashes: [sha(1)] });
 		expect(check.json.existing).toEqual({ [sha(1)]: id(1) });
+	});
+
+	it("converts PNG to same-size WebP and never downscales it", async () => {
+		await seed(1, 40 * MB, { mime: "image/png", width: 6000, height: 8000 });
+		fake.result = (size, s) => ({
+			sha256: s,
+			size,
+			width: 8000,
+			height: 6000,
+			skipped: null,
+			out: { sha256: "e".repeat(64), size: Math.floor(size / 4), crc32: 99, mime: "image/webp", width: 8000, height: 6000 },
+		});
+		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json).toEqual({ queued: 1, skipped: 0 });
+		const job = await jobOf(1);
+		expect(await handleJobMessage({ jobId: job!.id }, env)).toBe("ack");
+		expect(fake.maxPixels).toEqual([12_000_000]); // 参数照传，但 PNG 的输出尺寸不随它缩小
+
+		const f = await original(1);
+		expect(f).toMatchObject({
+			mime: "image/webp",
+			original_name: "IMG_1.webp",
+			size: 10 * MB,
+			compress_state: 1,
+			source_sha256: sha(1),
+			source_size: 40 * MB,
+		});
+		const asset = await env.DB.prepare("SELECT width, height, file_name, file_size FROM assets WHERE id = ?").bind(id(1)).first();
+		expect(asset).toEqual({ width: 6000, height: 8000, file_name: "IMG_1.webp", file_size: 10 * MB });
+		const done = await call("GET", "/compress/done?state=compressed");
+		expect(done.json.items.map((i: unknown[]) => i[0])).toEqual([id(1)]);
+		expect(done.json.details[0][0]).toBe("IMG_1.webp");
+		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json).toEqual({ queued: 0, skipped: 1 });
+	});
+
+	it("keeps animated PNG unchanged with an explicit skip reason", async () => {
+		await seed(1, 8 * MB, { mime: "image/png" });
+		fake.result = (size, s) => ({ sha256: s, size, skipped: "animated", out: null });
+		await call("POST", "/compress", { ids: [id(1)] });
+		expect(await handleJobMessage({ jobId: (await jobOf(1))!.id }, env)).toBe("ack");
+		expect(await original(1)).toMatchObject({ mime: "image/png", original_name: "IMG_1.PNG", compress_state: 2, compress_skip: "animated" });
+		expect((await call("GET", "/compress/summary")).json.reasons).toEqual({ animated: 1 });
+		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json).toEqual({ queued: 0, skipped: 1 });
 	});
 
 	it("keeps the original when compression is not worth it", async () => {

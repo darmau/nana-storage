@@ -9,19 +9,19 @@ import { processorStub } from "./processor";
 import { ITEM_COLUMNS } from "./timeline";
 
 /**
- * 原图压缩（整理 › 原图压缩）：很大的 JPEG 原图按 COMPRESS_JPEG_QUALITY 重新编码，像素尺寸不变、元数据段原样保留，
+ * 原图压缩（整理 › 原图压缩）：很大的 JPEG 原图按 COMPRESS_JPEG_QUALITY 重新编码，PNG 转成同尺寸 WebP、保留透明通道，
  * 压缩后的文件替换原图（apps/processor/lib.mjs 的 compressTask）。
  *
  * 流程：用户在候选列表里选中照片 → POST /api/compress 给每张建一个 compress 任务 → 消费者（或设备端）运行 compressAsset：
  *  1. 容器读原图、重新编码、校验（完整解码、尺寸、关键元数据、缩小后逐像素比对），压缩后的写到一个新 key，原图不动；
- *  2. 一条 UPDATE 把原件那一行换成新文件（r2_key / size / sha256 / crc32），同时记下压缩前的 sha256 和大小；
+ *  2. 一条 UPDATE 把原件那一行换成新文件（r2_key / mime / original_name / size / sha256 / crc32），同时记下压缩前的 sha256 和大小；
  *     条件是这一行还是任务开始时读到的那个文件，期间被换过就丢弃结果；
  *  3. 删掉旧的 R2 对象。
- * 不值得压缩（省不到 COMPRESS_MIN_SAVING）、带附图（HDR 增益图、景深图、动态照片的视频）、不是普通 JPEG 的，
+ * 不值得压缩（省不到 COMPRESS_MIN_SAVING）、带附图（HDR 增益图、景深图、动态照片的视频）、动态 PNG、不是普通 JPEG / PNG 的，
  * 原图不动，记成 compress_state = 2 和原因（compress_skip），不再出现在候选里，在“不压缩”列表里按原因列出。
  *
- * 缩小分辨率：请求时可以选一个像素上限（COMPRESS_TARGET_PIXELS，记在 compress_target 上，任务运行时读），超过的按比例缩小。
- * 选了上限时，已压缩的、只是不值得压缩的（not-smaller、原因未知）照片只要超过上限也能再处理一次（downscalable）；
+ * 缩小分辨率：请求时可以选一个像素上限（COMPRESS_TARGET_PIXELS，记在 compress_target 上，任务运行时读），超过的 JPEG 按比例缩小；PNG 始终同尺寸。
+ * 选了上限时，已压缩的、只是不值得压缩的（not-smaller、原因未知）JPEG 只要超过上限也能再处理一次（downscalable）；
  * 缩小之后不再超过上限，所以同一个上限下每张最多缩一次。缩小时 assets.width / height 跟着改，preview_target 不超过新的长边。
  *
  * 缩略图、预览、指纹、人脸都不变（像素基本一样），不重新处理。
@@ -41,16 +41,22 @@ export const compressedKey = (job: Pick<RunningJob, "id" | "asset_id" | "attempt
 const SKIPPED = 2;
 const COMPRESSED = 1;
 
-/** 可见的照片 / Live Photo 的 JPEG 原图。参数：无。 */
-const PLAIN = `${VISIBLE} AND a.kind != 'video' AND f.role = 'original' AND f.mime = 'image/jpeg'`;
+/** 可见的照片 / Live Photo 原件。参数：无。 */
+const BASE = `${VISIBLE} AND a.kind != 'video' AND f.role = 'original'`;
+const JPEG = `${BASE} AND f.mime = 'image/jpeg'`;
+/** 能首次处理的格式：JPEG 重新编码，PNG 转同尺寸 WebP。 */
+const SOURCE = `${BASE} AND f.mime IN ('image/jpeg', 'image/png')`;
 /** 候选：没处理过的（和部分索引 asset_files_compress 的条件一致）。参数：无。 */
-const UNPROCESSED = `${PLAIN} AND f.compress_state IS NULL`;
+const UNPROCESSED = `${SOURCE} AND f.compress_state IS NULL`;
 const HARD = COMPRESS_HARD_SKIPS.map((r) => `'${r}'`).join(", ");
-/** 处理过、但选了像素上限 target（SQL 表达式）且超过它的：已压缩的，或者只是不值得压缩的。 */
+/** 处理过、但选了像素上限 target（SQL 表达式）且超过它的：已压缩的，或者只是不值得压缩的。只用于 JPEG。 */
 const downscalable = (target: string) =>
 	`(${target} > 0 AND f.compress_state IS NOT NULL AND COALESCE(f.compress_skip, '') NOT IN (${HARD}) AND a.width * a.height > ${target})`;
-/** 任务运行时能处理的：没处理过的，或者按请求时记下的像素上限还能缩小的。参数：无。 */
-const ELIGIBLE = `${PLAIN} AND (f.compress_state IS NULL OR ${downscalable("f.compress_target")})`;
+/** 没处理过的 JPEG / PNG，以及按请求时记下的像素上限还能缩小的 JPEG。PNG 始终同尺寸转换，不再处理。 */
+const ELIGIBLE = `((${SOURCE} AND f.compress_state IS NULL) OR (${JPEG} AND ${downscalable("f.compress_target")}))`;
+
+/** 输入格式对应的压缩结果；旧版设备端不返回 out.mime 时按 JPEG 兼容。 */
+export const compressedMime = (input: string) => (input === "image/png" ? "image/webp" : "image/jpeg");
 
 class CompressError extends Error {
 	constructor(
@@ -65,6 +71,8 @@ class CompressError extends Error {
 interface OriginalRow {
 	file_id: string;
 	r2_key: string;
+	mime: string;
+	original_name: string | null;
 	size: number;
 	sha256: string | null;
 	/** 请求时选的像素上限（0 / NULL 不缩小） */
@@ -76,8 +84,8 @@ interface OriginalRow {
 /** 这个条目现在能不能压缩；能的话返回原件那一行。设备端的计划（device.ts）也用它。 */
 export async function compressible(env: Env, assetId: string): Promise<OriginalRow | null> {
 	return env.DB.prepare(
-		`SELECT f.id AS file_id, f.r2_key, f.size, f.sha256, f.compress_target, a.width * a.height AS pixels FROM assets a JOIN asset_files f ON f.asset_id = a.id
-		 WHERE a.id = ? AND ${ELIGIBLE}`,
+		`SELECT f.id AS file_id, f.r2_key, f.mime, f.original_name, f.size, f.sha256, f.compress_target, a.width * a.height AS pixels
+		 FROM assets a JOIN asset_files f ON f.asset_id = a.id WHERE a.id = ? AND ${ELIGIBLE}`,
 	)
 		.bind(assetId)
 		.first<OriginalRow>();
@@ -117,23 +125,28 @@ export async function compressAsset(
 		return { containerSeconds: seconds };
 	}
 
-	// 像素尺寸：该缩小的必须缩到上限以内（旧版设备端不认识上限、也不返回尺寸，任务失败，更新设备端后重试即可）；没要求缩小的不能变
+	const mime = compressedMime(file.mime);
+	if ((c.out.mime ?? "image/jpeg") !== mime) return fail("compress output format mismatch (update the device)", true);
+
+	// JPEG 该缩小的必须缩到上限以内；PNG 始终同尺寸，忽略分辨率上限。没要求缩小的都不能变。
 	const inW = c.width ?? null;
 	const inH = c.height ?? null;
 	const outW = c.out.width ?? inW;
 	const outH = c.out.height ?? inH;
-	const wantResize = target > 0 && (inW !== null && inH !== null ? inW * inH : (file.pixels ?? 0)) > target;
+	const wantResize = file.mime === "image/jpeg" && target > 0 && (inW !== null && inH !== null ? inW * inH : (file.pixels ?? 0)) > target;
 	if (wantResize && !(outW && outH && outW * outH <= target)) return fail("compress ignored the resolution limit (update the device)");
 	const resized = inW !== null && inH !== null && outW !== null && outH !== null && (outW !== inW || outH !== inH);
 	if (resized && !wantResize) return fail("compress changed the image size", true);
+	if (file.mime === "image/png" && !(inW && inH && outW === inW && outH === inH)) return fail("PNG compression changed the image size", true);
+	const originalName = file.mime === "image/png" && file.original_name ? `${file.original_name.replace(/\.png$/i, "")}.webp` : file.original_name;
 
 	// SQLite 的 UPDATE 里右边的列都是修改之前的值：source_sha256 / source_size 记的是最早那份原图的（压缩过再缩小时不覆盖）
 	const swap = [
 		env.DB.prepare(
-			`UPDATE asset_files SET r2_key = ?, size = ?, sha256 = ?, crc32 = ?, source_sha256 = COALESCE(source_sha256, sha256),
-				source_size = COALESCE(source_size, size), compress_state = ?, compress_skip = NULL
+			`UPDATE asset_files SET r2_key = ?, size = ?, sha256 = ?, crc32 = ?, mime = ?, original_name = ?,
+				source_sha256 = COALESCE(source_sha256, sha256), source_size = COALESCE(source_size, size), compress_state = ?, compress_skip = NULL
 			 WHERE id = ? AND r2_key = ? AND sha256 = ? RETURNING id`,
-		).bind(outputKey, c.out.size, c.out.sha256, c.out.crc32, COMPRESSED, file.file_id, file.r2_key, file.sha256),
+		).bind(outputKey, c.out.size, c.out.sha256, c.out.crc32, mime, originalName, COMPRESSED, file.file_id, file.r2_key, file.sha256),
 	];
 	if (resized) {
 		// assets.width / height 是显示方向的（可能和文件里存的方向对调），按对应关系换；对不上的（没有 EXIF 尺寸时用的预览尺寸）不动。
@@ -185,22 +198,22 @@ const minOf = (v: string | undefined) => {
 const NOT_QUEUED = "NOT EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id = a.id AND j.kind = 'compress' AND j.status IN ('pending', 'running'))";
 
 /**
- * 候选：没处理过的 JPEG 原图，按原图大小倒序（asset_files_compress，读到下限就停），排队中 / 正在压缩的不列。
- * 返回列表视图的格式（{ items, details, next }），details 里的大小是原图本身的（不含 RAW、Live Photo 的视频）。
+ * 候选：没处理过的 JPEG / PNG 原图，按原图大小倒序（asset_files_compress，读到下限就停），排队中 / 正在压缩的不列。
+ * 返回列表视图的格式（{ items, details, paths, next }），details 里的大小是原图本身的（不含 RAW、Live Photo 的视频）。
  * 结果取决于 jobs 表，不进 ETag 名单。
  */
-const CANDIDATES = `SELECT ${ITEM_COLUMNS}, a.file_name, f.size AS file_size, a.taken_at, a.tz_offset_min, a.created_at
+const CANDIDATES = `SELECT ${ITEM_COLUMNS}, a.file_name, f.size AS file_size, a.taken_at, a.tz_offset_min, a.created_at, a.folder_id
 	FROM asset_files f INDEXED BY asset_files_compress CROSS JOIN assets a ON a.id = f.asset_id
 	WHERE ${UNPROCESSED} AND f.size >= ? AND ${NOT_QUEUED}
 	ORDER BY f.size DESC, f.id`;
 
 compress.get("/candidates", async (c) =>
-	c.json(await page(c.env, CANDIDATES, [minOf(c.req.query("min"))], offsetOf(c.req.query("offset")), { details: true })),
+	c.json(await page(c.env, CANDIDATES, [minOf(c.req.query("min"))], offsetOf(c.req.query("offset")), { details: true, paths: true })),
 );
 
 /**
- * 处理过的原图：state=compressed 已压缩，state=skipped 不压缩（可以按原因筛选：reason=not-smaller …，unknown 是没记原因的旧数据）。
- * 按原图大小倒序（asset_files_compress_done），排队中的不列；格式和候选一样。选了像素上限时这两种里超过上限的还能再缩小。
+ * 处理过的原图：state=compressed 已压缩（包括 PNG 转出的 WebP），state=skipped 不压缩（可按原因筛选）。
+ * 按原图大小倒序（asset_files_compress_done），排队中的不列；格式和候选一样。只有 JPEG 能按像素上限再次缩小。
  */
 compress.get("/done", async (c) => {
 	const state = c.req.query("state") === "compressed" ? COMPRESSED : SKIPPED;
@@ -212,11 +225,11 @@ compress.get("/done", async (c) => {
 		filter = "AND f.compress_skip = ?";
 		params.push(reason);
 	}
-	const sql = `SELECT ${ITEM_COLUMNS}, a.file_name, f.size AS file_size, a.taken_at, a.tz_offset_min, a.created_at
+	const sql = `SELECT ${ITEM_COLUMNS}, a.file_name, f.size AS file_size, a.taken_at, a.tz_offset_min, a.created_at, a.folder_id
 		FROM asset_files f INDEXED BY asset_files_compress_done CROSS JOIN assets a ON a.id = f.asset_id
-		WHERE f.compress_state = ${state} ${filter} AND ${PLAIN} AND ${NOT_QUEUED}
+		WHERE f.compress_state = ${state} ${filter} AND ${BASE} AND ${NOT_QUEUED}
 		ORDER BY f.size DESC, f.id`;
-	return c.json(await page(c.env, sql, params, offsetOf(c.req.query("offset")), { details: true }));
+	return c.json(await page(c.env, sql, params, offsetOf(c.req.query("offset")), { details: true, paths: true }));
 });
 
 /**
@@ -245,7 +258,7 @@ compress.get("/summary", async (c) => {
 		env.DB.prepare(
 			`SELECT COALESCE(f.compress_skip, 'unknown') AS reason, COUNT(*) AS n
 			 FROM asset_files f INDEXED BY asset_files_compress_done CROSS JOIN assets a ON a.id = f.asset_id
-			 WHERE f.compress_state = ${SKIPPED} AND ${PLAIN} AND ${NOT_QUEUED}
+			 WHERE f.compress_state = ${SKIPPED} AND ${SOURCE} AND ${NOT_QUEUED}
 			 GROUP BY 1`,
 		),
 	]);
@@ -267,8 +280,8 @@ const TARGET = z
 	.refine((n) => n === 0 || (COMPRESS_TARGET_PIXELS as readonly number[]).includes(n));
 
 /**
- * 压缩选中的照片：只给现在能压缩（没处理过，或者选了像素上限 maxPixels 且还能缩小）、没有排队 / 运行中任务的条目建任务
- * （其余算 skipped），并在原件上记下这次选的上限。熔断时拒绝。只由用户点击触发，每次最多 COMPRESS_BATCH_MAX 张。
+ * 压缩选中的照片：给没处理过的 JPEG / PNG，以及选了像素上限后还能缩小的 JPEG 建任务（其余算 skipped）。
+ * PNG 记下上限也不会缩小或再次处理。没有排队 / 运行中任务才能建；熔断时拒绝。只由用户点击触发，每次最多 COMPRESS_BATCH_MAX 张。
  */
 compress.post("/", async (c) => {
 	const env = c.env;
@@ -282,7 +295,8 @@ compress.post("/", async (c) => {
 		const chunk = unique.slice(i, i + 80);
 		const { results } = await env.DB.prepare(
 			`SELECT a.id FROM assets a JOIN asset_files f ON f.asset_id = a.id
-			 WHERE a.id IN (${chunk.map(() => "?").join(",")}) AND ${PLAIN} AND (f.compress_state IS NULL OR ${downscalable(String(maxPixels))})
+			 WHERE a.id IN (${chunk.map(() => "?").join(",")})
+			   AND ((${SOURCE} AND f.compress_state IS NULL) OR (${JPEG} AND ${downscalable(String(maxPixels))}))
 			   AND NOT EXISTS (SELECT 1 FROM jobs j WHERE j.asset_id = a.id AND j.status IN ('pending', 'running'))`,
 		)
 			.bind(...chunk)

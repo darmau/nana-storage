@@ -41,14 +41,14 @@ async function put(path: string, data: Uint8Array) {
 const SHA = "a".repeat(64);
 const ORIGINAL = new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]);
 
-async function seed(id: string, { kind = "photo", job = "process", status = "pending", sha = SHA } = {}) {
+async function seed(id: string, { kind = "photo", job = "process", status = "pending", sha = SHA, mime = "image/jpeg" } = {}) {
 	const now = Date.now();
 	await env.PHOTOS.put(`o/${id}/f`, ORIGINAL);
 	await env.DB.batch([
 		env.DB.prepare("INSERT INTO assets (id, kind, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)").bind(id, kind, status, now, now),
 		env.DB.prepare(
-			"INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, sha256, original_name, created_at) VALUES (?, ?, 'original', ?, 'image/jpeg', ?, ?, 'IMG.JPG', ?)",
-		).bind(`f-${id}`, id, `o/${id}/f`, ORIGINAL.byteLength, sha, now),
+			"INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, sha256, original_name, created_at) VALUES (?, ?, 'original', ?, ?, ?, ?, ?, ?)",
+		).bind(`f-${id}`, id, `o/${id}/f`, mime, ORIGINAL.byteLength, sha, mime === "image/png" ? "IMG.PNG" : "IMG.JPG", now),
 		env.DB.prepare("INSERT INTO jobs (id, asset_id, kind, status, attempts, updated_at) VALUES (?, ?, ?, 'pending', 0, ?)").bind(
 			`J-${id}`,
 			id,
@@ -317,5 +317,31 @@ describe("device jobs", () => {
 		const f = await env.DB.prepare("SELECT r2_key, size, sha256, compress_state, source_sha256 FROM asset_files WHERE id = 'f-C1'").first();
 		expect(f).toEqual({ r2_key: key, size: 3, sha256: smallSha, compress_state: 1, source_sha256: SHA });
 		expect(await env.PHOTOS.head("o/C1/f")).toBeNull();
+	});
+
+	it("uploads PNG compression results as same-size WebP", async () => {
+		const small = new Uint8Array([9, 8, 7]);
+		const smallSha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", small))].map((b) => b.toString(16).padStart(2, "0")).join("");
+		await seed("C3", { job: "compress", status: "ready", mime: "image/png" });
+		const plan = (await call("POST", "/device/claim", { name: "mac", max: 1 })).json.jobs[0];
+		expect(plan.compress).toMatchObject({ fileId: "f-C3", outputMime: "image/webp" });
+		const key = plan.outputs.compressed;
+		expect((await put(`/device/jobs/${plan.jobId}/out/compressed?t=${plan.token}&key=${encodeURIComponent(key)}`, small)).status).toBe(200);
+		const uploaded = await env.PHOTOS.head(key);
+		expect(uploaded?.httpMetadata?.contentType).toBe("image/webp");
+
+		const results = {
+			compress: {
+				sha256: SHA,
+				size: ORIGINAL.byteLength,
+				skipped: null,
+				width: 4,
+				height: 3,
+				out: { sha256: smallSha, size: small.byteLength, crc32: 5, mime: "image/webp", width: 4, height: 3 },
+			},
+		};
+		expect((await call("POST", `/device/jobs/${plan.jobId}/complete`, { t: plan.token, results })).json.status).toBe("done");
+		const f = await env.DB.prepare("SELECT r2_key, mime, original_name, size, compress_state FROM asset_files WHERE id = 'f-C3'").first();
+		expect(f).toEqual({ r2_key: key, mime: "image/webp", original_name: "IMG.webp", size: 3, compress_state: 1 });
 	});
 });
