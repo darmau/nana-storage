@@ -469,7 +469,7 @@ function TileImage({ item, style }: { item: TimelineItem; style: CSSProperties }
 			src={previewUrl(item[0], item[7])}
 			alt=""
 			draggable={false}
-			className="absolute inset-0 h-full w-full object-cover"
+			className="absolute inset-0 h-full w-full object-contain"
 			style={style}
 		/>
 	);
