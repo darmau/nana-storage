@@ -8,3 +8,9 @@ export function parseImageUrl(text: string): URL | null {
 		return null;
 	}
 }
+
+/** 只接管真的剪贴板图片；普通文本粘贴保持浏览器原来的行为。 */
+export function clipboardImages(data: Pick<DataTransfer, "files"> | null): File[] {
+	if (!data) return [];
+	return [...data.files].filter((file) => file.type.startsWith("image/"));
+}

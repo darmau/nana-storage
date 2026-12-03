@@ -14,3 +14,4 @@ wrangler.deploy.json
 .wrangler-logs/
 .chrome-profile/
 .perf-shots/
+apps/extension/nana-extension.zip

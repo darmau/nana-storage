@@ -49,14 +49,51 @@ export function withSecurityHeaders(response: Response, { varyCookie = true }: {
 	return res;
 }
 
-/** 写请求的 CSRF 检查：必须带自定义头，且 Origin 是本站。 */
+/**
+ * 官方 Chrome 扩展的固定身份（manifest.json 里的 key 决定这个 ID）。
+ * 只允许它读取文件夹和导入公开图片 URL；Access 身份验证和写请求的自定义头仍然必需。
+ */
+export const EXTENSION_ORIGIN = "chrome-extension://ljgcbmgfogajkpobdjmjnhcbbiajepdi";
+
+function extensionApiAllowed(request: Request, method = request.method): boolean {
+	if (request.headers.get("origin") !== EXTENSION_ORIGIN) return false;
+	const path = new URL(request.url).pathname;
+	if (method === "GET") return path === "/api/me" || path === "/api/folders";
+	return method === "POST" && path === "/api/imports/image";
+}
+
+/** 给官方扩展的少量 API 加精确来源的 CORS；其他来源和其他 API 不加。 */
+export function withExtensionCors(response: Response, request: Request): Response {
+	if (!extensionApiAllowed(request)) return response;
+	const res = new Response(response.body, response);
+	res.headers.set("Access-Control-Allow-Origin", EXTENSION_ORIGIN);
+	res.headers.set("Access-Control-Allow-Credentials", "true");
+	res.headers.append("Vary", "Origin");
+	return res;
+}
+
+/** CORS 预检不含凭据、也不读写数据，所以在 authenticate() 之前处理；真实请求照常鉴权。 */
+export function extensionPreflight(request: Request): Response {
+	const method = request.headers.get("access-control-request-method") ?? "";
+	if (!extensionApiAllowed(request, method)) return forbidden();
+	const res = withSecurityHeaders(new Response(null, { status: 204 }));
+	res.headers.set("Access-Control-Allow-Origin", EXTENSION_ORIGIN);
+	res.headers.set("Access-Control-Allow-Credentials", "true");
+	res.headers.set("Access-Control-Allow-Methods", "GET, POST");
+	res.headers.set("Access-Control-Allow-Headers", "Content-Type, X-Requested-With");
+	res.headers.set("Access-Control-Max-Age", "600");
+	res.headers.append("Vary", "Origin");
+	return res;
+}
+
+/** 写请求的 CSRF 检查：必须带自定义头；Origin 是本站，或官方扩展调用图片导入。 */
 export function isSafeMutation(request: Request, appOrigin: string): boolean {
 	if (request.method === "GET" || request.method === "HEAD") return true;
 	if (request.headers.get("x-requested-with") !== "nana") return false;
 	const origin = request.headers.get("origin");
 	if (!origin) return false;
 	const requestOrigin = new URL(request.url).origin;
-	return origin === appOrigin || origin === requestOrigin;
+	return origin === appOrigin || origin === requestOrigin || extensionApiAllowed(request);
 }
 
 export const forbidden = () =>

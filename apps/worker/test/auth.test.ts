@@ -2,6 +2,7 @@ import { SELF, env } from "cloudflare:test";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { authenticate } from "../src/auth";
+import { EXTENSION_ORIGIN } from "../src/security";
 
 const TEAM = new URL(env.ACCESS_TEAM_DOMAIN).origin;
 
@@ -183,5 +184,42 @@ describe("HTTP layer", () => {
 			headers: await auth({ Origin: "http://example.com", "X-Requested-With": "nana" }),
 		});
 		expect(res.status).toBe(200);
+	});
+
+	it("handles preflight only for the fixed extension and its allowed APIs", async () => {
+		const preflight = (origin: string, path: string, method = "POST") =>
+			SELF.fetch(`http://example.com${path}`, {
+				method: "OPTIONS",
+				headers: { Origin: origin, "Access-Control-Request-Method": method, "Access-Control-Request-Headers": "content-type,x-requested-with" },
+			});
+		const res = await preflight(EXTENSION_ORIGIN, "/api/imports/image");
+		expect(res.status).toBe(204);
+		expect(res.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
+		expect(res.headers.get("access-control-allow-credentials")).toBe("true");
+		expect((await preflight("chrome-extension://attacker", "/api/imports/image")).status).toBe(403);
+		expect((await preflight(EXTENSION_ORIGIN, "/api/guard/resume")).status).toBe(403);
+		expect((await preflight(EXTENSION_ORIGIN, "/api/folders", "GET")).status).toBe(204);
+	});
+
+	it("lets the authenticated extension read folders and import images, but not perform other mutations", async () => {
+		const folders = await SELF.fetch("http://example.com/api/folders", {
+			headers: await auth({ Origin: EXTENSION_ORIGIN }),
+		});
+		expect(folders.status).toBe(200);
+		expect(folders.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
+
+		const imported = await SELF.fetch("http://example.com/api/imports/image", {
+			method: "POST",
+			headers: await auth({ Origin: EXTENSION_ORIGIN, "X-Requested-With": "nana", "Content-Type": "application/json" }),
+			body: JSON.stringify({ url: "not a url", tzOffsetMin: 0 }),
+		});
+		expect(imported.status).toBe(400);
+		expect(imported.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
+
+		const other = await SELF.fetch("http://example.com/api/guard/resume", {
+			method: "POST",
+			headers: await auth({ Origin: EXTENSION_ORIGIN, "X-Requested-With": "nana" }),
+		});
+		expect(other.status).toBe(403);
 	});
 });

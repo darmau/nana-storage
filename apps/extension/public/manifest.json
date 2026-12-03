@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "保存到 Nana",
+  "version": "0.1.0",
+  "description": "右键把网页图片保存到 Nana 的指定文件夹。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAt+b/9/W0XKRue/9u2TbWEJ+nFgxT8FXjFr1fgq4dPdmyzziU/rtYba2dw+ZR0w9fD7O/P+8QanxvYqdjLITlxZsPo4iWGteicZYwjpNcBR+nZ4hTXoAN159Cm2CU/kQB+a5VCAAhCarC7QIfbUauMsNL6cVxmbHt29oecq3Dmq5R6tmsHxoBoCdwUyT4+hhADXFz7Z59YgDRo89sVAw8ZxmCj9GH8p3YPOVDkKvykaEEplHlaoym6bmjmfut4NVoLYggVPapWPH0IdAbYba9zxKmXsICeAP+1PYbzJqwi8SL+4f99cvyyTkMFUYdlaBkMArvTJPfCynp6NX3Yq0vnwIDAQAB",
+  "permissions": ["contextMenus", "storage", "notifications"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "index.html",
+    "default_title": "保存到 Nana",
+    "default_icon": "icon.png"
+  },
+  "icons": {
+    "192": "icon.png"
+  }
+}

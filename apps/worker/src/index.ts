@@ -13,7 +13,7 @@ import { cancelJobs, handleJobMessage, requeueAfterDevice, requeuePending, retry
 import "./process"; // 注册 process / rotate / compress 任务
 import { assetJobs, failedJobs, jobsOverview } from "./progress";
 import { purgeTrash } from "./purge";
-import { forbidden, isSafeMutation, withSecurityHeaders } from "./security";
+import { extensionPreflight, forbidden, isSafeMutation, withExtensionCors, withSecurityHeaders } from "./security";
 import { library } from "./library";
 import { map } from "./map";
 import { people, recognizePendingFaces } from "./people";
@@ -191,16 +191,18 @@ function cacheHashedAsset(pathname: string, res: Response): { res: Response; has
 
 export default {
 	async fetch(request, env, ctx): Promise<Response> {
-		const email = await authenticate(request, env, ctx);
-		if (!email) return forbidden();
-
 		const url = new URL(request.url);
+		// 浏览器的 CORS 预检不带凭据；这里只协商固定扩展来源，不返回任何资源。
+		if (request.method === "OPTIONS" && url.pathname.startsWith("/api/")) return extensionPreflight(request);
+		const email = await authenticate(request, env, ctx);
+		if (!email) return withExtensionCors(forbidden(), request);
+
 		if (url.pathname.startsWith("/api/")) {
-			if (!isSafeMutation(request, env.APP_ORIGIN)) return forbidden();
+			if (!isSafeMutation(request, env.APP_ORIGIN)) return withExtensionCors(forbidden(), request);
 			const isFile = url.pathname.startsWith("/api/a/");
 			const limiter = request.method === "GET" && isFile ? env.FILE_LIMITER : env.API_LIMITER;
 			const { success } = await limiter.limit({ key: "owner" });
-			if (!success) return withSecurityHeaders(new Response("Too Many Requests", { status: 429 }));
+			if (!success) return withExtensionCors(withSecurityHeaders(new Response("Too Many Requests", { status: 429 })), request);
 			// 这个请求里的 D1 读写都走同一个会话（可以读就近的副本，见 src/dbcache.ts）。
 			// 会话只实现了 prepare / batch，API 代码里也只用这两个。
 			const session = openSession(env.DB, request);
@@ -209,7 +211,7 @@ export default {
 			const res = withSecurityHeaders(await api.fetch(request, scoped, ctx), { varyCookie: !isFile });
 			const bookmark = session.getBookmark();
 			if (bookmark) res.headers.set("X-D1-Bookmark", bookmark);
-			return res;
+			return withExtensionCors(res, request);
 		}
 
 		// SPA 静态资源（已鉴权）。

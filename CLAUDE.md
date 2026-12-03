@@ -21,7 +21,7 @@
 - `workers_dev` 和 `preview_urls` 必须保持 `false`。R2 不开公开访问、不发预签名 URL，所有字节都由 Worker 校验后流出。
 - 图片响应只用 `Cache-Control: private`，不写入 Cache API 或 CDN。静态资源默认 `private, no-cache`；只有 `/assets/` 下带 hash 的 JS / CSS 是 `private, max-age=31536000, immutable`（`cacheHashedAsset()`，SPA 回退出来的 index.html 不算）。所有响应默认带 `Vary: Cookie`，只有照片字节（`/api/a/*`）和带 hash 的 JS / CSS 不带（`withSecurityHeaders()` 的 `varyCookie`）：Access 每次会话续期都会换 cookie，带着它浏览器会把缓存过的缩略图、预览全部作废重新下载。
 - 前端不加载任何第三方资源，CSP 只允许 `'self'`。唯一的例外是地图底图：`connect-src` / `img-src` 放行 `https://tiles.openfreemap.org`，不放行脚本；照片相关的请求永远只走本站。
-- 写请求要带 `X-Requested-With: nana`，并且是同源请求。
+- 写请求要带 `X-Requested-With: nana`，并且是同源请求。唯一例外是 `apps/extension` 的固定 Chrome 扩展身份：通过 Access 后可以读取 `/api/me`、`/api/folders` 和调用 `POST /api/imports/image`，其他 API 不加 CORS，其他写请求仍只接受同源；CORS 预检不读写数据，真实请求照常鉴权。
 - 设备端处理（`apps/device`）用主人自己的 Access 登录（`cloudflared access token`，`cf-access-token` 头），走同一个 `authenticate()`，不允许为它加服务令牌或任何第二种身份。`/api/device/*` 只能读被认领、还在运行的任务的输入文件，只能写这个任务当前计划里的派生文件 key（key 带版本号，期间被旋转过就对不上）。设备界面的浏览和上传直接用和浏览器相同的接口（`/api/folders`、`/api/a`、`/api/uploads`），不加任何设备专用的接口。设备界面（`localhost:7878`）本身没有登录：设备登录过之后，能打开这台电脑 7878 端口的人都能浏览照片，这是主人接受的取舍（端口只绑定 127.0.0.1，校验 Host 头，写操作要带 `x-nana-device: 1`）。
 - 日志里不记录文件名、GPS、描述，只记 ID。
 

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+	<head>
+		<meta charset="UTF-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+		<title>保存到 Nana</title>
+		<link rel="stylesheet" href="/src/style.css" />
+	</head>
+	<body>
+		<main>
+			<header>
+				<img src="/icon.png" alt="" width="36" height="36" />
+				<div>
+					<h1>保存到 Nana</h1>
+					<p>右键网页图片即可导入</p>
+				</div>
+			</header>
+
+			<label for="site">Nana 地址</label>
+			<div class="row">
+				<input id="site" type="url" placeholder="https://photos.example.com" autocomplete="url" spellcheck="false" />
+				<button id="connect" type="button">连接</button>
+			</div>
+			<p id="status" class="status" role="status">填写地址并连接，首次使用需要允许访问该站点。</p>
+
+			<label for="folder">保存到</label>
+			<select id="folder" disabled>
+				<option value="">根目录</option>
+			</select>
+			<div class="actions">
+				<button id="refresh" type="button" class="secondary" disabled>刷新文件夹</button>
+				<button id="open" type="button" class="secondary">打开目标文件夹</button>
+			</div>
+
+			<section>
+				<h2>使用方法</h2>
+				<ol>
+					<li>在网页图片上右键，选择“保存到 Nana”。</li>
+					<li>链接导入失败时，在原网页右键图片并选择“复制图片”。</li>
+					<li>点击失败通知打开目标文件夹，再按 Cmd/Ctrl + V 本地上传。</li>
+				</ol>
+			</section>
+		</main>
+		<script type="module" src="/src/popup.ts"></script>
+	</body>
+</html>

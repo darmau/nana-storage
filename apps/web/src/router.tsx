@@ -15,6 +15,7 @@ import { FoldersNav } from "./library/FoldersNav";
 import { StorageMeter } from "./library/StorageMeter";
 import { folderSearch, listSearch } from "./library/TypeFilter";
 import { DropUpload, useUploadTarget } from "./upload/DropUpload";
+import { PasteUpload } from "./upload/PasteUpload";
 import { UploadPanel } from "./upload/UploadPanel";
 import { UploadDoneToast } from "./upload/UploadDoneToast";
 import { openInstagramImport } from "./upload/instagram";
@@ -165,6 +166,7 @@ function Layout() {
 			<UploadPanel />
 			<UploadDoneToast />
 			<DropUpload />
+			<PasteUpload />
 			<UploadPicker />
 			<ContextMenuHost />
 			<PullToRefresh />
