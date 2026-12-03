@@ -53,6 +53,13 @@ export function folderOptions(folders: Folder[]): FolderOption[] {
 		.sort((a, b) => a.path.localeCompare(b.path, "zh-CN"));
 }
 
+export function folderListFromResponse(body: unknown): Folder[] {
+	if (!body || typeof body !== "object" || !("items" in body) || !Array.isArray(body.items)) {
+		throw new Error("文件夹接口返回格式不正确");
+	}
+	return body.items as Folder[];
+}
+
 export function targetUrl(settings: Settings): string | null {
 	if (!settings.siteOrigin) return null;
 	const path = settings.folderId ? `/folders/${settings.folderId}` : "/folders/root";

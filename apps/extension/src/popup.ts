@@ -1,5 +1,5 @@
 import { jsonResponse, NanaError, nanaFetch } from "./api";
-import { DEFAULT_SETTINGS, folderOptions, normalizeSiteOrigin, targetUrl, type Folder, type Settings } from "./lib";
+import { DEFAULT_SETTINGS, folderListFromResponse, folderOptions, normalizeSiteOrigin, targetUrl, type Folder, type Settings } from "./lib";
 
 const SETTINGS_KEY = "settings";
 const siteInput = document.querySelector<HTMLInputElement>("#site")!;
@@ -41,8 +41,8 @@ async function loadFolders() {
 	refreshButton.disabled = true;
 	try {
 		const response = await nanaFetch(current.siteOrigin, "/folders");
-		const result = await jsonResponse<{ folders: Folder[] }>(response);
-		fillFolders(result.folders);
+		const result = await jsonResponse<unknown>(response);
+		fillFolders(folderListFromResponse(result));
 		show(`已连接，当前保存到「${current.folderPath}」。`);
 	} catch (error) {
 		folderSelect.disabled = true;

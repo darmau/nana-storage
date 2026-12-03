@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderOptions, normalizeSiteOrigin, targetUrl } from "./lib";
+import { folderListFromResponse, folderOptions, normalizeSiteOrigin, targetUrl } from "./lib";
 
 describe("extension settings", () => {
 	it("normalizes the Nana site to an http(s) origin", () => {
@@ -23,6 +23,12 @@ describe("extension settings", () => {
 			{ id: "a", path: "旅行" },
 			{ id: "b", path: "旅行 / 东京" },
 		]);
+	});
+
+	it("reads the folders API items field and rejects an unexpected shape", () => {
+		const items = [{ id: "a", parent_id: null, name: "旅行" }];
+		expect(folderListFromResponse({ items })).toEqual(items);
+		expect(() => folderListFromResponse({ folders: items })).toThrow("文件夹接口返回格式不正确");
 	});
 
 	it("opens the selected folder", () => {
