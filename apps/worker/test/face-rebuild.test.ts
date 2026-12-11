@@ -1,5 +1,5 @@
 import { env } from "cloudflare:test";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FACE_DIMS, FACE_MODEL_VER } from "@nana/shared";
 import { faceRebuilds } from "../src/face-rebuild";
 import { saveFaces } from "../src/people";
@@ -113,8 +113,10 @@ describe("full face rebuild", () => {
 		// 无新标注的两个人物各留 3 张种子；有手动锚点的人物一张旧自动种子也不留。
 		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM face_rebuild_seeds WHERE run_id = ?").bind(runId).first()).toEqual({ n: 6 });
 
-		await call("POST", `/face-rebuilds/${runId}/advance`);
-		let run = (await call<any>("POST", `/face-rebuilds/${runId}/advance`)).json.run;
+		let run = started.json.run;
+		for (let i = 0; i < 20 && run.status === "preparing"; i++) {
+			run = (await call<any>("POST", `/face-rebuilds/${runId}/advance`)).json.run;
+		}
 		// Favorite 3 + Named 1 + Unnamed 1 + Anchored 3 + 未归类 1。
 		expect(run).toMatchObject({ status: "running", total: 9, processed: 0 });
 		const total = (await env.DB.prepare("SELECT COUNT(*) AS n FROM face_rebuild_faces WHERE run_id = ?").bind(runId).first<{ n: number }>())!.n;
@@ -157,5 +159,81 @@ describe("full face rebuild", () => {
 			expect(await faceRow(id)).toMatchObject(before);
 		}
 		expect((await call<any>("GET", "/face-rebuilds/active")).json.run).toBeNull();
+	});
+
+	it("uses an indexed cursor, resumes legacy snapshots without duplicates and rolls back more than 250 faces", async () => {
+		const personId = aid(500);
+		await env.DB.prepare("INSERT INTO people (id, name, favorite, created_at, updated_at) VALUES (?, 'Cursor', 0, 0, 0)").bind(personId).run();
+		const total = 260;
+		// 一张手动锚点避免保留三张自动种子；其余 260 张都进入准备队列。
+		for (let start = 0; start <= total; start += 50) {
+			const statements: D1PreparedStatement[] = [];
+			for (let i = start; i < Math.min(start + 50, total + 1); i++) {
+				const assetId = aid(1000 + i);
+				const faceId = aid(2000 + i);
+				statements.push(
+					env.DB.prepare(
+						`INSERT INTO assets (id, kind, status, local_month, local_day, taken_at, width, height, created_at, updated_at)
+						 VALUES (?, 'photo', 'ready', '2024-05', '2024-05-01', ?, 4000, 3000, ?, 0)`,
+					).bind(assetId, 1714500000000 + i, i),
+					env.DB.prepare(
+						`INSERT INTO faces (id, asset_id, idx, x, y, w, h, px, score, sharpness, embedding, person_id, assigned, state, masked, created_at)
+						 VALUES (?, ?, 0, 0.4, 0.3, 0.1, 0.15, 120, 0.9, 150, x'00', ?, ?, 2, 0, 0)`,
+					).bind(faceId, assetId, personId, i === 0 ? 2 : 1),
+				);
+			}
+			await env.DB.batch(statements);
+		}
+		await env.DB.prepare("INSERT INTO face_anchors (face_id, person_id, created_at) VALUES (?, ?, 0)").bind(aid(2000), personId).run();
+		const started = await call<any>("POST", "/face-rebuilds");
+		const runId = started.json.run.id as string;
+
+		// 记录接口实际执行的 SQL，直接验证它不会再从 assets_timeline 扫全库并临时排序。
+		const seen: { sql: string; binds: unknown[] }[] = [];
+		const prepare = env.DB.prepare.bind(env.DB);
+		vi.spyOn(env.DB, "prepare").mockImplementation((sql: string) => {
+			const stmt = prepare(sql);
+			const entry = { sql, binds: [] as unknown[] };
+			seen.push(entry);
+			const bind = stmt.bind.bind(stmt);
+			stmt.bind = (...values: unknown[]) => {
+				entry.binds = values;
+				return bind(...values);
+			};
+			return stmt;
+		});
+		let run;
+		try {
+			run = (await call<any>("POST", `/face-rebuilds/${runId}/advance`)).json.run;
+		} finally {
+			vi.restoreAllMocks();
+		}
+		expect(run).toMatchObject({ status: "preparing", total: 250 });
+		const query = seen.find((s) => s.sql.includes("FROM faces f INDEXED BY faces_person_prepare"))!;
+		const { results: plan } = await env.DB.prepare(`EXPLAIN QUERY PLAN ${query.sql}`).bind(...query.binds).all<{ detail: string }>();
+		const detail = plan.map((r) => r.detail).join(" | ");
+		expect(detail, detail).toMatch(/faces_person_prepare/);
+		expect(detail, detail).not.toMatch(/assets_timeline|TEMP B-TREE/);
+
+		// 模拟正在运行的旧版本任务：游标为空，但已有快照绝不能再次计数或写入。
+		await env.DB.prepare("UPDATE face_rebuild_people SET prepared_after = NULL, prepared_done = 0 WHERE run_id = ?").bind(runId).run();
+		run = (await call<any>("POST", `/face-rebuilds/${runId}/advance`)).json.run;
+		expect(run).toMatchObject({ status: "preparing", total });
+		for (let i = 0; i < 10 && run.status === "preparing"; i++) {
+			run = (await call<any>("POST", `/face-rebuilds/${runId}/advance`)).json.run;
+		}
+		expect(run).toMatchObject({ status: "running", total, processed: 0 });
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n, COUNT(DISTINCT face_id) AS unique_n FROM face_rebuild_faces WHERE run_id = ?").bind(runId).first())
+			.toEqual({ n: total, unique_n: total });
+		expect(await env.DB.prepare("SELECT prepared_done FROM face_rebuild_people WHERE run_id = ? AND person_id = ?").bind(runId, personId).first())
+			.toEqual({ prepared_done: 1 });
+		expect((await faceRow(aid(2000)))!).toMatchObject({ person_id: personId, assigned: 2 });
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM faces WHERE person_id IS NULL").first()).toEqual({ n: total });
+
+		const rolledBack = await call<any>("POST", `/face-rebuilds/${runId}/rollback`);
+		expect(rolledBack.json).toMatchObject({ restored: total, skipped: 0, total });
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM faces WHERE person_id = ? AND assigned = 1 AND state = 2").bind(personId).first())
+			.toEqual({ n: total });
+		expect((await faceRow(aid(2000)))!).toMatchObject({ person_id: personId, assigned: 2 });
 	});
 });

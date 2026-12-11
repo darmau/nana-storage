@@ -13,6 +13,7 @@ interface RebuildRun {
 	pausedFrom: "preparing" | "running" | null;
 	total: number;
 	processed: number;
+	updatedAt: number;
 }
 
 /** 全库整理：页面打开时逐批推进；关闭弹窗后不再自动发请求，重新打开可继续。 */
@@ -57,7 +58,7 @@ export function RebuildDialog({ onClose }: { onClose: () => void }) {
 			cancelled = true;
 			clearTimeout(timer);
 		};
-	}, [run?.id, run?.status, run?.processed, run?.total, retry]);
+	}, [run?.id, run?.status, run?.processed, run?.total, run?.updatedAt, retry]);
 
 	const close = () => {
 		if (dirty.current) invalidatePeople(qc);

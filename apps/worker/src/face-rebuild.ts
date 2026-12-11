@@ -25,6 +25,8 @@ interface RunRow {
 	paused_from: "preparing" | "running" | null;
 	total: number;
 	processed: number;
+	unassigned_after: string | null;
+	unassigned_done: number;
 	created_at: number;
 	updated_at: number;
 	completed_at: number | null;
@@ -97,27 +99,65 @@ interface PrepareRow {
 	person_id: string | null;
 	assigned: number;
 	state: number;
-	priority: number;
-	person_count: number;
 }
 
-/** 每次最多快照并重置 PREPARE_BATCH 张；快照和修改在同一个 D1 batch 里。 */
-async function prepareBatch(env: Env, run: RunRow): Promise<void> {
+interface PreparePersonRow {
+	person_id: string;
+	priority: number;
+	person_count: number;
+	prepared_after: string | null;
+}
+
+/**
+ * 只扫当前人物（或未归类脸）的下一小段。CROSS JOIN 强制从游标索引出发，
+ * 不再像旧查询那样每批扫完整个 assets 并做全局排序。
+ * NOT EXISTS 仍保留：从旧版本升级时游标为空，已经写入的快照必须跳过。
+ */
+async function prepareCandidates(env: Env, run: RunRow, person: PreparePersonRow | null): Promise<PrepareRow[]> {
+	const after = person ? person.prepared_after : run.unassigned_after;
+	const binds: (string | number | null)[] = person ? [person.person_id] : [];
+	binds.push(after, after, run.id, run.id, PREPARE_BATCH);
 	const { results } = await env.DB.prepare(
-		`SELECT f.id, f.person_id, f.assigned, f.state, COALESCE(rp.priority, 4) AS priority,
-		        COALESCE(rp.person_count, 0) AS person_count
-		 FROM faces f JOIN assets a ON a.id = f.asset_id
-		 LEFT JOIN face_rebuild_people rp ON rp.run_id = ? AND rp.person_id = f.person_id
-		 WHERE f.masked = 0 AND f.state != ${FACE_STATE.ignored} AND f.assigned != ${ASSIGNED.manual} AND ${VISIBLE}
+		`SELECT f.id, f.person_id, f.assigned, f.state
+		 FROM faces f INDEXED BY faces_person_prepare CROSS JOIN assets a ON a.id = f.asset_id
+		 WHERE ${person ? "f.person_id = ?" : "f.person_id IS NULL"}
+		   AND (? IS NULL OR f.id > ?)
+		   AND f.masked = 0 AND f.state != ${FACE_STATE.ignored} AND f.assigned != ${ASSIGNED.manual} AND ${VISIBLE}
 		   AND NOT EXISTS (SELECT 1 FROM face_rebuild_seeds s WHERE s.run_id = ? AND s.face_id = f.id)
 		   AND NOT EXISTS (SELECT 1 FROM face_rebuild_faces q WHERE q.run_id = ? AND q.face_id = f.id)
-		 ORDER BY priority, person_count DESC, f.id LIMIT ?`,
-	).bind(run.id, run.id, run.id, PREPARE_BATCH).all<PrepareRow>();
+		 ORDER BY f.id LIMIT ?`,
+	).bind(...binds).all<PrepareRow>();
+	return results;
+}
+
+/** 每次最多快照并重置 PREPARE_BATCH 张；每个人物都有独立、可续跑的游标。 */
+async function prepareBatch(env: Env, run: RunRow): Promise<void> {
+	const person = await env.DB.prepare(
+		`SELECT person_id, priority, person_count, prepared_after FROM face_rebuild_people
+		 WHERE run_id = ? AND prepared_done = 0
+		 ORDER BY priority, person_count DESC, person_id LIMIT 1`,
+	).bind(run.id).first<PreparePersonRow>();
+	const results = person || !run.unassigned_done ? await prepareCandidates(env, run, person ?? null) : [];
+	const now = Date.now();
+
 	if (!results.length) {
-		await env.DB.prepare("UPDATE face_rebuilds SET status = 'running', paused_from = NULL, updated_at = ? WHERE id = ? AND status = 'preparing'")
-			.bind(Date.now(), run.id).run();
+		if (person) {
+			// 空人物也要推进 updated_at：前端据此继续下一个人物，不会在相同进度上停住。
+			await env.DB.batch([
+				env.DB.prepare("UPDATE face_rebuild_people SET prepared_done = 1 WHERE run_id = ? AND person_id = ?").bind(run.id, person.person_id),
+				env.DB.prepare("UPDATE face_rebuilds SET updated_at = ? WHERE id = ?").bind(now, run.id),
+			]);
+		} else {
+			await env.DB.prepare(
+				`UPDATE face_rebuilds SET status = 'running', paused_from = NULL, unassigned_done = 1, updated_at = ?
+				 WHERE id = ? AND status = 'preparing'`,
+			).bind(now, run.id).run();
+		}
 		return;
 	}
+
+	const priority = person?.priority ?? 4;
+	const personCount = person?.person_count ?? 0;
 	for (let i = 0; i < results.length; i += 100) {
 		const chunk = results.slice(i, i + 100);
 		await env.DB.batch(chunk.flatMap((f) => [
@@ -125,7 +165,7 @@ async function prepareBatch(env: Env, run: RunRow): Promise<void> {
 				`INSERT INTO face_rebuild_faces
 				 (run_id, face_id, previous_person_id, previous_assigned, previous_state, priority, person_count)
 				 VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			).bind(run.id, f.id, f.person_id, f.assigned, f.state, f.priority, f.person_count),
+			).bind(run.id, f.id, f.person_id, f.assigned, f.state, priority, personCount),
 			env.DB.prepare(
 				`UPDATE faces SET person_id = NULL, assigned = ${ASSIGNED.none},
 				   state = CASE WHEN masked = 0 AND score >= ${FACE_MIN_SCORE} AND px >= ${FACE_MIN_PX}
@@ -134,7 +174,19 @@ async function prepareBatch(env: Env, run: RunRow): Promise<void> {
 			).bind(f.id),
 		]));
 	}
-	await env.DB.prepare("UPDATE face_rebuilds SET total = total + ?, updated_at = ? WHERE id = ?").bind(results.length, Date.now(), run.id).run();
+
+	// 游标只在快照成功后前进；若请求在两次写入之间中断，NOT EXISTS 会跳过旧快照并安全续跑。
+	const after = results.at(-1)!.id;
+	if (person) {
+		await env.DB.batch([
+			env.DB.prepare("UPDATE face_rebuild_people SET prepared_after = ? WHERE run_id = ? AND person_id = ?").bind(after, run.id, person.person_id),
+			env.DB.prepare("UPDATE face_rebuilds SET total = total + ?, updated_at = ? WHERE id = ?").bind(results.length, now, run.id),
+		]);
+	} else {
+		await env.DB.prepare(
+			"UPDATE face_rebuilds SET total = total + ?, unassigned_after = ?, updated_at = ? WHERE id = ?",
+		).bind(results.length, after, now, run.id).run();
+	}
 }
 
 interface RecognitionRow {
@@ -225,7 +277,7 @@ faceRebuilds.post("/face-rebuilds/:id/rollback", async (c) => {
 		const { results: changes } = await c.env.DB.prepare(
 			`SELECT face_id, previous_person_id, previous_assigned, previous_state
 			 FROM face_rebuild_faces WHERE run_id = ? ORDER BY face_id LIMIT ? OFFSET ?`,
-		).bind(id, 200, offset).all<{ face_id: string; previous_person_id: string | null; previous_assigned: number; previous_state: number }>();
+		).bind(id, 90, offset).all<{ face_id: string; previous_person_id: string | null; previous_assigned: number; previous_state: number }>();
 		if (!changes.length) break;
 		offset += changes.length;
 		const { results: current } = await c.env.DB.prepare(
