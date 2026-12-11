@@ -33,10 +33,10 @@ const argOf = (name, def) => {
 	return i >= 0 ? process.argv[i + 1] : def;
 };
 const LIMIT = Number(argOf("--limit", "0")); // 0 = 不限
-const BATCH = Number(argOf("--batch", "50"));
+const BATCH = Number(argOf("--batch", "200"));
 const DB = argOf("--db", "nana-db");
 const BUCKET = argOf("--bucket", "nana-photos");
-const CONCURRENCY = 4;
+const CONCURRENCY = Number(argOf("--concurrency", "8"));
 const COPY_MAX_BYTES = 5 * 1024 ** 3; // S3 CopyObject 单对象上限，超过的跳过（普通照片原件不会这么大）
 
 const workerDir = fileURLToPath(new URL("../apps/worker/", import.meta.url));
@@ -110,7 +110,17 @@ const newKeyOf = (key) => `oa/${key.slice(2)}`;
 
 async function main() {
 	console.log(`${APPLY ? "迁移" : "干跑（加 --apply 实际执行）"}：${DB} / ${BUCKET}，普通照片原件 o/ → oa/`);
-	const account = APPLY ? accountId() : null;
+	if (!APPLY) {
+		// 干跑只看总量，一条统计 SQL 即可，不用逐批扫
+		const row = d1(
+			`SELECT COUNT(*) AS n, COALESCE(SUM(f.size), 0) AS bytes FROM asset_files f JOIN assets a ON a.id = f.asset_id
+			 WHERE a.kind = 'photo' AND f.role IN ('original','raw') AND f.r2_key LIKE 'o/%'`,
+		)[0].results[0];
+		console.log(`\n待迁移 ${row.n} 个，共 ${(row.bytes / 1024 ** 3).toFixed(2)} GiB。`);
+		console.log("确认后加 --apply 执行（可用 --limit N 先小批试跑）；之后到 R2 后台给 oa/ 前缀配生命周期规则（建议 30 天后转 Infrequent Access）。");
+		return;
+	}
+	const account = accountId();
 	let cursor = "";
 	let scanned = 0;
 	let migrated = 0;
@@ -131,10 +141,6 @@ async function main() {
 		const copied = [];
 		await each(rows, async (row) => {
 			const newKey = newKeyOf(row.r2_key);
-			if (!APPLY) {
-				copied.push(row);
-				return;
-			}
 			try {
 				if (row.size > COPY_MAX_BYTES) {
 					skipped++;
@@ -152,11 +158,6 @@ async function main() {
 		});
 		if (!copied.length) continue;
 		bytes += copied.reduce((a, r) => a + r.size, 0);
-
-		if (!APPLY) {
-			console.log(`  待迁移 ${copied.length} 个（游标 ${cursor}）`);
-			continue;
-		}
 
 		// 条件 UPDATE：只有 r2_key 还是迁移前那个才换；一条语句一个文件，RETURNING 非空的就是换成的。
 		const statements = copied.map(
@@ -180,8 +181,7 @@ async function main() {
 		migrated += done.length;
 		console.log(`  已迁移 ${migrated} 个，${(bytes / 1024 ** 3).toFixed(2)} GiB（游标 ${cursor}）`);
 	}
-	console.log(`\n完成：扫描 ${scanned} 个，${APPLY ? `迁移 ${migrated} 个` : "待迁移"}，共 ${(bytes / 1024 ** 3).toFixed(2)} GiB${skipped ? `，跳过 / 失败 ${skipped} 个` : ""}。`);
-	if (!APPLY) console.log("确认无误后加 --apply 执行；之后到 R2 后台给 oa/ 前缀配生命周期规则（建议 30 天后转 Infrequent Access）。");
+	console.log(`\n完成：扫描 ${scanned} 个，迁移 ${migrated} 个，共 ${(bytes / 1024 ** 3).toFixed(2)} GiB${skipped ? `，跳过 / 失败 ${skipped} 个` : ""}。`);
 }
 
 main().catch((e) => fail(e.stack ?? String(e)));
