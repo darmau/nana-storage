@@ -121,7 +121,7 @@ async function main() {
 		if (left <= 0) break;
 		const rows = d1(
 			`SELECT f.id, f.r2_key, f.size FROM asset_files f JOIN assets a ON a.id = f.asset_id
-			 WHERE a.kind = 'photo' AND f.role IN ('original','raw') AND f.r2_key LIKE 'o/%' AND f.id > ${sqlStr(cursor)}
+			 WHERE a.kind = 'photo' AND f.role IN ('original','raw') AND f.r2_key LIKE 'o/%' ${cursor ? `AND f.id > ${sqlStr(cursor)}` : ""}
 			 ORDER BY f.id LIMIT ${left}`,
 		)[0].results;
 		if (!rows.length) break;
