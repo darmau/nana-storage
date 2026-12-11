@@ -229,6 +229,14 @@ for (const stats of [false, true]) describe(`list query plans ${stats ? "with sk
 		});
 	}
 
+	it("people covers use the per-person cover index without sorting the whole face table", async () => {
+		const stmt = (await capture("/people")).find((s) => s.sql.includes("INDEXED BY faces_person_cover"));
+		expect(stmt).toBeTruthy();
+		const p = await plan(stmt!.sql, stmt!.binds);
+		expect(p, p).toMatch(/faces_person_cover/);
+		expect(p, p).not.toMatch(/assets_timeline|TEMP B-TREE/);
+	});
+
 	// 原图压缩的候选：顺着 asset_files_compress 按大小倒序读，读到下限就停，不排序、不扫 assets
 	it("compression candidates read asset_files_compress in order", async () => {
 		const list = await capture(`/compress/candidates?min=${5 * 1024 ** 2}`);

@@ -412,6 +412,49 @@ describe("people API", () => {
 		expect((await call(withIndex(), "GET", "/people")).json).toMatchObject({ items: [{ id: b }], hidden: 1 });
 	});
 
+	it("loads more than ninety covers and batch hides them in chunks", async () => {
+		const total = 91;
+		const ids: string[] = [];
+		for (let start = 0; start < total; start += 30) {
+			const statements: D1PreparedStatement[] = [];
+			for (let i = start; i < Math.min(start + 30, total); i++) {
+				const personId = aid(1000 + i);
+				const assetId = aid(2000 + i);
+				const faceId = aid(3000 + i);
+				ids.push(personId);
+				statements.push(
+					env.DB.prepare("INSERT INTO people (id, name, created_at, updated_at) VALUES (?, ?, 0, 0)").bind(personId, `Person ${i}`),
+					env.DB.prepare(
+						`INSERT INTO assets (id, kind, status, local_month, local_day, taken_at, width, height, created_at, updated_at)
+						 VALUES (?, 'photo', 'ready', '2024-05', '2024-05-01', ?, 4000, 3000, 0, 0)`,
+					).bind(assetId, 1714500000000 + i),
+					env.DB.prepare(
+						`INSERT INTO face_scans (asset_id, model, count, sprite_key, updated_at) VALUES (?, ?, 1, ?, 0)`,
+					).bind(assetId, FACE_MODEL_VER, `d/${assetId}/faces-0.webp`),
+					env.DB.prepare(
+						`INSERT INTO faces (id, asset_id, idx, x, y, w, h, px, score, sharpness, embedding, person_id, assigned, state, masked, created_at)
+						 VALUES (?, ?, 0, 0.4, 0.3, 0.1, 0.15, 120, 0.9, 150, x'00', ?, 1, 2, 0, 0)`,
+					).bind(faceId, assetId, personId),
+				);
+			}
+			// 每批最多 90 条，顺便保持与线上 D1 批处理习惯一致。
+			for (let i = 0; i < statements.length; i += 90) await env.DB.batch(statements.slice(i, i + 90));
+		}
+
+		const list = await call<any>(withIndex(), "GET", "/people");
+		expect(list.status).toBe(200);
+		expect(list.json.items).toHaveLength(total);
+		expect(list.json.items.every((p: { cover: unknown }) => p.cover !== null)).toBe(true);
+		for (let i = 0; i < ids.length; i += 90) {
+			const chunk = ids.slice(i, i + 90);
+			expect((await call(withIndex(), "POST", "/people/hidden", { ids: chunk, hidden: true })).json).toEqual({ updated: chunk.length });
+		}
+		expect((await call(withIndex(), "GET", "/people")).json).toMatchObject({ items: [], hidden: total });
+		const hidden = await call<any>(withIndex(), "GET", "/people?hidden=1");
+		expect(hidden.json.items).toHaveLength(total);
+		expect(hidden.json.items.every((p: { cover: unknown }) => p.cover !== null)).toBe(true);
+	});
+
 	it("sets the cover by face or by photo, and falls back when cleared", async () => {
 		const { a, b } = await twoPeople();
 		const f2 = (await facesOf(aid(2)))[0]!.id;

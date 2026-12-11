@@ -552,19 +552,26 @@ interface PersonRow {
 async function covers(env: Env, rows: PersonRow[]): Promise<Map<string, FaceRef>> {
 	const out = new Map<string, FaceRef>();
 	if (!rows.length) return out;
-	// 人物不多时（详情、文件夹里的人物）只读这几个人物的脸（faces_person 索引），否则一次扫完全部
+	// 小列表只读指定人物；大列表按 hidden 限定同组人物，避免超过 D1 的 100 参数上限。
 	const only = rows.length <= CHUNK ? rows.map((r) => r.id) : [];
+	const scope = only.length ? `p.id IN (${marks(only.length)})` : "p.hidden = ?";
 	const { results } = await env.DB.prepare(
-		`SELECT person_id, ${FACE_REF_COLUMNS} FROM (
-		   SELECT f.*, ROW_NUMBER() OVER (
-		     PARTITION BY f.person_id
-		     ORDER BY f.id = p.cover_face_id DESC, f.assigned = ${ASSIGNED.manual} DESC, f.px * f.score * MIN(f.sharpness, 200) DESC
-		   ) AS rn
-		   FROM faces f JOIN people p ON p.id = f.person_id JOIN assets a ON a.id = f.asset_id
-		   WHERE ${VISIBLE}${only.length ? ` AND f.person_id IN (${marks(only.length)})` : ""}
-		 ) f ${FACE_REF_JOIN} WHERE f.rn = 1`,
+		`SELECT p.id AS person_id, ${FACE_REF_COLUMNS}
+		 FROM people p
+		 CROSS JOIN faces f ON f.id = COALESCE(
+		   -- 自定义封面必须仍属于这个人物且照片可见，否则回退到自动封面。
+		   (SELECT f0.id FROM faces f0 CROSS JOIN assets a0 ON a0.id = f0.asset_id
+		    WHERE f0.id = p.cover_face_id AND f0.person_id = p.id
+		      AND a0.deleted_at IS NULL AND a0.status = 'ready'),
+		   -- faces_person_cover 与这里的排序完全一致，每个人物只读取到第一张有效封面。
+		   (SELECT f1.id FROM faces f1 INDEXED BY faces_person_cover CROSS JOIN assets a1 ON a1.id = f1.asset_id
+		    WHERE f1.person_id = p.id AND a1.deleted_at IS NULL AND a1.status = 'ready'
+		    ORDER BY f1.assigned DESC, f1.px * f1.score * MIN(f1.sharpness, 200) DESC, f1.id LIMIT 1)
+		 )
+		 ${FACE_REF_JOIN}
+		 WHERE ${scope} AND ${VISIBLE}`,
 	)
-		.bind(...only)
+		.bind(...(only.length ? only : [rows[0]!.hidden]))
 		.all<FaceRefRow & { person_id: string }>();
 	const wanted = new Set(rows.map((r) => r.id));
 	for (const r of results) {
