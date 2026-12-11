@@ -55,7 +55,7 @@ type AppEnv = { Bindings: Env };
 const SINGLE_PUT_MAX = 4 * UPLOAD_PART_BYTES;
 
 /**
- * 设备能上传的文件：派生文件，加上原图压缩的结果 compressed（一个新的 o/ key，见 compress.ts 的 compressedKey；
+ * 设备能上传的文件：派生文件，加上原图压缩的结果 compressed（一个新的 oa/ 或 o/ key，见 compress.ts 的 compressedKey；
  * 只有 compress 任务的 handler 核对过之后才会换上去，没换上就删掉）。
  */
 const OUTPUT_FILES = { ...DERIVED_FILES, compressed: { ext: "jpg", mime: "image/jpeg" } } as const;
@@ -197,7 +197,7 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 				maxPixels: original.compress_target ?? 0,
 				outputMime: compressedMime(original.mime),
 			};
-			plan.outputs.compressed = compressedKey(job);
+			plan.outputs.compressed = compressedKey(job, asset.kind);
 		}
 	}
 

@@ -27,7 +27,7 @@ Use [rclone](https://rclone.org) to sync the bucket to a local disk or NAS:
 
 R2 has no egress fees; downloading is billed only per read operation (a few per photo).
 
-Files in R2 are named by ID (originals under `o/<photo ID>/<file ID>`, thumbnails and previews under `d/`). Keep it together with the D1 backup below to recover file names and metadata. This is the "just in case" full backup.
+Files in R2 are named by ID (photo originals under `oa/<photo ID>/<file ID>`, video and Live Photo originals under `o/<photo ID>/<file ID>`, thumbnails and previews under `d/`). Keep it together with the D1 backup below to recover file names and metadata. This is the "just in case" full backup.
 
 ## Back up D1 (metadata)
 

@@ -151,7 +151,7 @@ describe("original compression", () => {
 
 		const f = await original(1);
 		expect(f).toMatchObject({ size: 10 * MB, sha256: "e".repeat(64), crc32: 99, compress_state: 1, source_sha256: sha(1), source_size: 40 * MB });
-		expect(f!.r2_key).toBe(`o/${id(1)}/c-${job!.id}-1`);
+		expect(f!.r2_key).toBe(`oa/${id(1)}/c-${job!.id}-1`);
 		expect(await env.PHOTOS.head(`o/${id(1)}/F1`)).toBeNull(); // 旧文件删掉了
 		expect(await env.PHOTOS.head(f!.r2_key)).not.toBeNull();
 		const asset = await env.DB.prepare("SELECT file_size FROM assets WHERE id = ?").bind(id(1)).first<{ file_size: number }>();

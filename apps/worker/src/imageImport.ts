@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
+import { originalKey } from "./keys";
 import { hex, readCapped } from "./remote";
 import { sniff } from "./sniff";
 import { ulid } from "./ulid";
@@ -156,7 +157,7 @@ imageImport.post("/", async (c) => {
 	const now = Date.now();
 	const assetId = ulid(now);
 	const fileId = ulid();
-	const key = `o/${assetId}/${fileId}`;
+	const key = originalKey("photo", assetId, fileId);
 	await env.PHOTOS.put(key, data, { sha256, httpMetadata: { contentType: "application/octet-stream" } });
 	const job = jobInsert(env.DB, assetId, "process");
 	try {

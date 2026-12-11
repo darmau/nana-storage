@@ -3,6 +3,7 @@ import { z } from "zod";
 import { COMPRESS_BATCH_MAX, COMPRESS_HARD_SKIPS, COMPRESS_MIN_BYTES, COMPRESS_SKIP_REASONS, COMPRESS_TARGET_PIXELS } from "@nana/shared";
 import { guardStub } from "./guard";
 import { createJobs, type RunningJob } from "./jobs";
+import { originalPrefix } from "./keys";
 import { page, offsetOf, VISIBLE } from "./library";
 import type { GetProcessor } from "./process";
 import { processorStub } from "./processor";
@@ -34,8 +35,12 @@ import { ITEM_COLUMNS } from "./timeline";
 type Bindings = { Bindings: Env };
 export const compress = new Hono<Bindings>();
 
-/** 压缩后的文件的 key：每次尝试一个新 key（设备端在认领时就拿到它，所以要能从任务本身算出来）。 */
-export const compressedKey = (job: Pick<RunningJob, "id" | "asset_id" | "attempts">) => `o/${job.asset_id}/c-${job.id}-${job.attempts}`;
+/**
+ * 压缩后的文件的 key：每次尝试一个新 key（设备端在认领时就拿到它，所以要能从任务本身算出来）。
+ * 普通照片的原件走 oa/ 前缀，Live Photo 的原件留在 o/（见 keys.ts）。
+ */
+export const compressedKey = (job: Pick<RunningJob, "id" | "asset_id" | "attempts">, kind: string) =>
+	`${originalPrefix(kind)}/${job.asset_id}/c-${job.id}-${job.attempts}`;
 
 /** 不值得压缩或不能压缩（compressTask 的 skipped）。 */
 const SKIPPED = 2;
@@ -70,6 +75,8 @@ class CompressError extends Error {
 
 interface OriginalRow {
 	file_id: string;
+	/** 条目类型（photo / live）：决定压缩输出的 key 前缀 */
+	kind: string;
 	r2_key: string;
 	mime: string;
 	original_name: string | null;
@@ -84,7 +91,7 @@ interface OriginalRow {
 /** 这个条目现在能不能压缩；能的话返回原件那一行。设备端的计划（device.ts）也用它。 */
 export async function compressible(env: Env, assetId: string): Promise<OriginalRow | null> {
 	return env.DB.prepare(
-		`SELECT f.id AS file_id, f.r2_key, f.mime, f.original_name, f.size, f.sha256, f.compress_target, a.width * a.height AS pixels
+		`SELECT f.id AS file_id, a.kind, f.r2_key, f.mime, f.original_name, f.size, f.sha256, f.compress_target, a.width * a.height AS pixels
 		 FROM assets a JOIN asset_files f ON f.asset_id = a.id WHERE a.id = ? AND ${ELIGIBLE}`,
 	)
 		.bind(assetId)
@@ -99,7 +106,7 @@ export async function compressAsset(
 ): Promise<{ containerSeconds: number }> {
 	const file = await compressible(env, job.asset_id);
 	if (!file) return { containerSeconds: 0 };
-	const outputKey = compressedKey(job);
+	const outputKey = compressedKey(job, file.kind);
 	const target = file.compress_target ?? 0;
 	const r = await getProcessor(env, job.slot).compress(file.r2_key, outputKey, target);
 	const seconds = r.containerSeconds;

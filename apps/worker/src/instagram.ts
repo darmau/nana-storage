@@ -10,6 +10,7 @@ import {
 import { ensureFolderPath } from "./folders";
 import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
+import { originalKey } from "./keys";
 import { hex, readCapped } from "./remote";
 import { sniff } from "./sniff";
 import { ulid } from "./ulid";
@@ -259,7 +260,7 @@ instagram.post("/item", async (c) => {
 	const now = Date.now();
 	const assetId = ulid(now);
 	const fileId = ulid();
-	const key = `o/${assetId}/${fileId}`;
+	const key = originalKey("photo", assetId, fileId);
 	const name = `${body.name}.${EXT[type.mime] ?? "jpg"}`;
 	// R2 按 sha256 校验写入的字节；之后的 process 任务照常再核对一次。
 	await env.PHOTOS.put(key, data, { sha256, httpMetadata: { contentType: "application/octet-stream" } });

@@ -80,6 +80,32 @@ describe("uploads", () => {
 		expect(await counts()).toEqual({ assets: ["pending"], jobs: [{ kind: "process", status: "pending" }], uploads: 0 });
 	});
 
+	it("stores photo originals (incl. RAW) under oa/ and video/live originals under o/", async () => {
+		const photo = await call("POST", "/uploads", {
+			kind: "photo",
+			files: [
+				{ role: "original", name: "a.jpg", size: JPEG.length, sha256: sha("e") },
+				{ role: "raw", name: "a.dng", size: 32, sha256: sha("f") },
+			],
+		});
+		const video = await call("POST", "/uploads", {
+			kind: "video",
+			files: [{ role: "original", name: "v.mov", size: 32, sha256: sha("0") }],
+		});
+		const live = await call("POST", "/uploads", {
+			kind: "live",
+			files: [
+				{ role: "original", name: "l.jpg", size: JPEG.length, sha256: sha("1") },
+				{ role: "live_video", name: "l.mov", size: 32, sha256: sha("2") },
+			],
+		});
+		const keysOf = async (assetId: string) =>
+			(await env.DB.prepare("SELECT r2_key FROM uploads WHERE asset_id = ?").bind(assetId).all<{ r2_key: string }>()).results.map((r) => r.r2_key);
+		for (const key of await keysOf(photo.json.assetId)) expect(key).toMatch(new RegExp(`^oa/${photo.json.assetId}/[0-9A-Z]{26}$`));
+		for (const key of await keysOf(video.json.assetId)) expect(key).toMatch(new RegExp(`^o/${video.json.assetId}/[0-9A-Z]{26}$`));
+		for (const key of await keysOf(live.json.assetId)) expect(key).toMatch(new RegExp(`^o/${live.json.assetId}/[0-9A-Z]{26}$`));
+	});
+
 	it("accepts a retried complete after the multipart upload was already merged", async () => {
 		const created = await call("POST", "/uploads", {
 			kind: "photo",

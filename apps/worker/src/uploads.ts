@@ -4,6 +4,7 @@ import { UPLOAD_PART_BYTES } from "@nana/shared";
 import { ensureFolderPath } from "./folders";
 import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
+import { originalKey } from "./keys";
 import { deleteAssetsPermanently } from "./purge";
 import { sniff, type Category } from "./sniff";
 import { ulid } from "./ulid";
@@ -155,7 +156,7 @@ uploads.post("/", async (c) => {
 	try {
 		for (const f of body.files) {
 			const fileId = ulid();
-			const key = `o/${assetId}/${fileId}`;
+			const key = originalKey(body.kind, assetId, fileId);
 			const mpu = await env.PHOTOS.createMultipartUpload(key, {
 				httpMetadata: { contentType: "application/octet-stream" },
 			});

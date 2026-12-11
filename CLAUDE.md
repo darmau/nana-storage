@@ -59,6 +59,8 @@
    条目的状态不再写 `processing`（上传完是 `pending`，处理完是 `ready`；任务的 `running` 已经说明在处理），旧数据里可能还有，读取时和 `pending` 一样对待。
 6. 文件读取：`GET /api/a/:id/:role`（`src/files.ts`），只用 private 缓存，支持 Range。带版本号 `v` 的派生文件（缩略图、预览）先按 `derivedKey()`（`src/derived.ts`）直接读 R2，不查 D1；读不到再查 D1。
 
+原件的 key 按类型分前缀（`src/keys.ts`）：普通照片（含 RAW，以及压缩 `c-`、拼接 `m-` 后的原件）在 `oa/{assetId}/{fileId}`，视频和 Live Photo（含 `live_video`、海报 `lp-`）在 `o/{assetId}/{fileId}`。`oa/` 前缀可以配 R2 生命周期规则，到期转 Infrequent Access 省存储费（建议 30 天后转换：IA 有 30 天最低存储期，新照片处理、压缩都要读原件）；读取、下载、删除都按 D1 的 `r2_key` 走，不依赖前缀。存量原件用 `scripts/migrate-originals-to-ia.mjs` 分批迁移。
+
 ## 设备端处理
 
 - 目的：开着 Docker 时，上传的照片由主人的电脑处理，不启动 Cloudflare 容器。`apps/device/compose.yaml` 构建 `apps/processor/Dockerfile` 的 `device` 阶段（同一套依赖、模型和 `lib.mjs`；Cloudflare 构建最后一个阶段 `processor`）。界面在 `http://localhost:7878`（左边相册、右边正在进行的任务；设置是同一页面里的 `#settings` 视图，不跳转页面，否则正在发送的上传文件句柄会丢），端口只绑定 127.0.0.1，并校验 Host 头；写操作要带 `x-nana-device: 1`。
@@ -77,7 +79,7 @@
 - 原图压缩（`/compress`，`src/compress.ts`，容器 `lib.mjs` 的 `compressTask`）：三个视图。待压缩：没处理过的 JPEG / PNG 原件按大小倒序列出（`GET /api/compress/candidates?min=`，部分索引 `asset_files_compress`，排队中的不列）；已压缩 / 不压缩：`GET /api/compress/done?state=compressed|skipped&reason=`（`asset_files_compress_done`），不压缩的按原因（`compress_skip`，shared 的 `COMPRESS_SKIP_REASONS`，迁移 0028 之前的是 NULL = `unknown`）筛选、说明原因，`/summary` 的 `reasons` 是各原因的张数。列表视图，选中后“压缩原图”（`BarContext` 的 `compress`，带页面上选的 `maxPixels`；先 `confirmDialog` 说明不能恢复并估算容器费用）→ `POST /api/compress { ids, maxPixels }` → compress 任务。
   - 缩小分辨率：`maxPixels` 是 0 或 `COMPRESS_TARGET_PIXELS` 的一档，记在原件的 `compress_target` 上（任务和重试运行时读它），只应用于 JPEG。超过上限的按比例缩小（`vips thumbnail --size force --no-rotate`，按文件里存的方向），EXIF 子 IFD 的 PixelX/YDimension 原地改成新尺寸（`patchExifSize()`）；Worker 按对应关系改 `assets.width / height`（显示方向），`preview_target` 不超过新的长边。`COMPRESS_HARD_SKIPS`（带附图、特殊编码 / 色彩、动态 PNG、过大）缩小也不处理。设备端的计划带 `maxPixels`，结果带尺寸；该缩小却没缩小（旧版设备端）时任务失败。`source_sha256` / `source_size` 始终是最早那份原图的。
   - 容器：JPEG 只处理 8 位 Huffman 编码、1 或 3 通道、主图后面没有附加数据（MPF 增益图 / 景深图、动态照片视频）的文件（只有 MPF 声明的 Large Thumbnail 预览图的照常压缩，预览图丢掉，`onlyPreviewsAfter()`；尼康的 JPEG 都带两张）；`vips copy` 按 `COMPRESS_JPEG_QUALITY`（90）重新编码（4:2:0 的保持 4:2:0，其余 4:4:4；渐进的保持渐进），`keep=none` 之后把原图 SOS 之前的 APPn / COM 段逐字节搬回去（不搬 APP14 和 MPF）。静态 PNG 按同一质量转成同尺寸 WebP，保留透明通道；动态 PNG 记为 `animated` 并跳过。省不到 `COMPRESS_MIN_SAVING` 的跳过。校验：完整解码、尺寸一致、缩到 1024 后逐像素平均差值 ≤ `COMPRESS_MAX_DIFF`，JPEG 还检查通道和关键 EXIF，任何一项不对就抛错（原图不动）。
-  - Worker：压缩后的写到新 key（`compressedKey()`：`o/{assetId}/c-{jobId}-{attempts}`，R2 按 sha256 校验，Content-Type 按输出格式），然后一条 UPDATE 把原件那一行换成新文件（条件是 r2_key / sha256 还是开始时读到的），更新 MIME 和下载文件名扩展名，记下 `source_sha256` / `source_size`、`compress_state = 1`，最后删旧对象。没换上就删新 key。缩略图、预览、指纹、人脸都不重做。
+  - Worker：压缩后的写到新 key（`compressedKey()`：普通照片是 `oa/{assetId}/c-{jobId}-{attempts}`，Live Photo 是 `o/{assetId}/c-{jobId}-{attempts}`，R2 按 sha256 校验，Content-Type 按输出格式），然后一条 UPDATE 把原件那一行换成新文件（条件是 r2_key / sha256 还是开始时读到的），更新 MIME 和下载文件名扩展名，记下 `source_sha256` / `source_size`、`compress_state = 1`，最后删旧对象。没换上就删新 key。缩略图、预览、指纹、人脸都不重做。
   - 压缩前的 sha256 留在 `source_sha256`：`uploads.ts` 的去重同时查它，重新上传原始文件仍算重复。process 任务写 CRC32 时按 sha256 定位，不会把旧文件的 CRC 写到压缩后的文件上。
   - 设备端：计划带 `compress` 和输出 MIME，设备跑同一个 `compressTask`，把结果按对应 Content-Type 上传到 `outputs.compressed`（`OUTPUT_FILES` 比派生文件多这一项），complete 时 Worker 对 R2 上的那份算 sha256 核对后才换。
 
@@ -85,7 +87,7 @@
 
 - 入口：多选栏和右键菜单，选了几张是“拼接”、只选一张是“切割”（`SelectionBar.tsx` 的 `composeItem`，弹窗在 `library/ComposeDialogs.tsx`）。拼接可以调整顺序、选纵向 / 横向；切割选方向和块数（先均分），切线可以拖动。
 - 服务端（`src/compose.ts`）：`POST /api/compose/stitch { ids, direction }`、`POST /api/compose/split { id, direction, cuts }`。新建条目（pending，处理好之前看不到）+ `compose_specs`（迁移 0032，生成方法和 `group_id`）+ 每个新条目一个 compose 任务，同一个 batch；拍摄时间、位置、描述、文件夹、归档沿用（第一张）原照片，时间和位置写 `meta_locked`，收藏是任意一张收藏过就收藏。视频、打码过的、没处理完的拒绝；结果超过 `COMPOSE_MAX_PIXELS` / `COMPOSE_MAX_EDGE`、切出来的块小于 `COMPOSE_MIN_PIECE_PX` 拒绝；熔断时拒绝。
-- 新照片的原件是重新生成的 JPEG（`COMPOSE_JPEG_QUALITY`，sRGB，不带色彩配置），按照片现在看起来的样子（EXIF 方向、用户旋转、裁切）处理，key 是 `o/{assetId}/m-{jobId}-{attempts}`，按容器算的 sha256 写入 R2，原照片的原件 sha256 对不上就失败（permanent）。拼接时每张缩到最窄（纵向）/ 最矮（横向）那张，不放大、没有留白。元数据只从第一张复制拍摄时间和 GPS；切割的还有相机和镜头，拼接的不带（相机拍的、长宽比 ≥ 2 的会被当成全景）。
+- 新照片的原件是重新生成的 JPEG（`COMPOSE_JPEG_QUALITY`，sRGB，不带色彩配置），按照片现在看起来的样子（EXIF 方向、用户旋转、裁切）处理，key 是 `oa/{assetId}/m-{jobId}-{attempts}`，按容器算的 sha256 写入 R2，原照片的原件 sha256 对不上就失败（permanent）。拼接时每张缩到最窄（纵向）/ 最矮（横向）那张，不放大、没有留白。元数据只从第一张复制拍摄时间和 GPS；切割的还有相机和镜头，拼接的不带（相机拍的、长宽比 ≥ 2 的会被当成全景）。
 - 容器（`lib.mjs` 的 `composeTask`）：请求体是几个原件首尾相接（`saveInputs` 按 `x-inputs` 里的大小切开，DO 用 `concatStreams` 拼）；每张先 `vips thumbnail`（不缩放，只转正方向、转 sRGB）、铺白透明、旋转、裁切；拼接不用 `join` / `arrayjoin`：宽度相同的图上下相接时原始像素就是首尾相接，每张 `rawsave` 后追加到一个文件再 `rawload`，左右拼接先把每张转 90° 再整体转回来。
 - 前端：提交之后原照片盖着黑色遮罩（`processing.ts` 的 `watchCompose()`：每 3 秒查一张新照片的 `jobs_active`，最多 200 次，全部没有任务、出错或到上限时去掉）。
 - 收尾（`finishGroup`）：同一次操作的新条目全部 ready 时，`compose_specs.finished_at` 抢到的那个任务把原照片移进回收站、把新条目加进原照片所在的相册（只做一次）。有一张失败时原照片不动。

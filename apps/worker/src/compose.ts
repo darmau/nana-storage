@@ -13,6 +13,7 @@ import {
 } from "@nana/shared";
 import { guardStub } from "./guard";
 import { enqueueJob, jobInsert, type RunningJob } from "./jobs";
+import { originalPrefix } from "./keys";
 import { LOCK_LOCATION, LOCK_TIME } from "./library";
 import { processAsset, type GetProcessor } from "./process";
 import { type ComposeInput, type ComposeOp, processorStub } from "./processor";
@@ -50,8 +51,8 @@ export type ComposeSpec =
 	| { mode: "stitch"; direction: ComposeDirection; sources: string[] }
 	| { mode: "split"; direction: ComposeDirection; sources: [string]; from: number; to: number; index: number };
 
-/** 生成的原件的 key：每次尝试一个新 key，没用上的直接删掉。 */
-export const composedKey = (job: Pick<RunningJob, "id" | "asset_id" | "attempts">) => `o/${job.asset_id}/m-${job.id}-${job.attempts}`;
+/** 生成的原件的 key：每次尝试一个新 key，没用上的直接删掉。新条目是普通照片，走 oa/ 前缀（见 keys.ts）。 */
+export const composedKey = (job: Pick<RunningJob, "id" | "asset_id" | "attempts">) => `${originalPrefix("photo")}/${job.asset_id}/m-${job.id}-${job.attempts}`;
 
 class ComposeError extends Error {
 	constructor(

@@ -301,7 +301,7 @@ describe("device jobs", () => {
 		const plans = (await call("POST", "/device/claim", { name: "mac", max: 2 })).json.jobs;
 		expect(plans[0]).toMatchObject({ derive: null, compress: { fileId: "f-C1", quality: 90 }, inputs: [{ fileId: "f-C1" }] });
 		const key = plans[0].outputs.compressed;
-		expect(key).toBe("o/C1/c-J-C1-1");
+		expect(key).toBe("oa/C1/c-J-C1-1");
 		for (const plan of plans) {
 			const r = await put(`/device/jobs/${plan.jobId}/out/compressed?t=${plan.token}&key=${encodeURIComponent(plan.outputs.compressed)}`, small);
 			expect(r.status).toBe(200);
