@@ -121,11 +121,45 @@ async function main() {
 		return;
 	}
 	const account = accountId();
+	// 总量用于进度百分比；--limit 试跑时按上限算，跑完就是 100%
+	const totalRow = d1(
+		`SELECT COUNT(*) AS n FROM asset_files f JOIN assets a ON a.id = f.asset_id
+		 WHERE a.kind = 'photo' AND f.role IN ('original','raw') AND f.r2_key LIKE 'o/%'`,
+	)[0].results[0];
+	const target = LIMIT > 0 ? Math.min(totalRow.n, LIMIT) : totalRow.n;
+	const startedAt = Date.now();
+	const TTY = process.stdout.isTTY;
+	let processed = 0;
 	let cursor = "";
 	let scanned = 0;
 	let migrated = 0;
 	let bytes = 0;
 	let skipped = 0;
+
+	const duration = (seconds) => {
+		if (!Number.isFinite(seconds) || seconds <= 0) return "—";
+		const h = Math.floor(seconds / 3600);
+		const m = Math.ceil((seconds % 3600) / 60);
+		return h ? `${h} 小时 ${m} 分` : `${m} 分`;
+	};
+	/** 单行刷新的进度（仅终端；重定向到文件时只留每批的日志）。 */
+	const render = () => {
+		if (!TTY) return;
+		const rate = processed / ((Date.now() - startedAt) / 1000);
+		const eta = rate > 0 ? (target - processed) / rate : Infinity;
+		process.stdout.write(
+			`\r\x1b[2K  ${processed}/${target}（${target ? ((processed / target) * 100).toFixed(1) : 100}%）` +
+				`｜已迁移 ${migrated}｜失败 ${skipped}｜${(rate * 60).toFixed(0)} 个/分｜剩余约 ${duration(eta)}`,
+		);
+	};
+	/** 打日志时先清掉进度行，打完再把进度画回来。 */
+	const log = (msg) => {
+		if (TTY) process.stdout.write("\r\x1b[2K");
+		console.log(msg);
+		render();
+	};
+
+	console.log(`共 ${target} 个待迁移，每批 ${BATCH} 个、并发 ${CONCURRENCY}。迁移中可随时中断，重跑会接着来。\n`);
 	for (;;) {
 		const left = LIMIT > 0 ? Math.min(BATCH, LIMIT - scanned) : BATCH;
 		if (left <= 0) break;
@@ -144,7 +178,7 @@ async function main() {
 			try {
 				if (row.size > COPY_MAX_BYTES) {
 					skipped++;
-					console.log(`  跳过（超过 CopyObject 上限）：${row.r2_key} ${row.size}B`);
+					log(`  跳过（超过 CopyObject 上限）：${row.r2_key} ${row.size}B`);
 					return;
 				}
 				await r2(account, "PUT", newKey, row.r2_key);
@@ -153,7 +187,10 @@ async function main() {
 				copied.push(row);
 			} catch (e) {
 				skipped++;
-				console.log(`  复制失败（下次重跑会再试）：${row.r2_key} ${e.message}`);
+				log(`  复制失败（下次重跑会再试）：${row.r2_key} ${e.message}`);
+			} finally {
+				processed++;
+				render();
 			}
 		});
 		if (!copied.length) continue;
@@ -175,12 +212,13 @@ async function main() {
 			try {
 				await r2(account, "DELETE", r.r2_key);
 			} catch (e) {
-				console.log(`  旧对象删除失败（已不被引用，可手动清理）：${r.r2_key} ${e.message}`);
+				log(`  旧对象删除失败（已不被引用，可手动清理）：${r.r2_key} ${e.message}`);
 			}
 		});
 		migrated += done.length;
-		console.log(`  已迁移 ${migrated} 个，${(bytes / 1024 ** 3).toFixed(2)} GiB（游标 ${cursor}）`);
+		log(`  本批完成：累计迁移 ${migrated} 个，${(bytes / 1024 ** 3).toFixed(2)} GiB（游标 ${cursor}）`);
 	}
+	if (TTY) process.stdout.write("\r\x1b[2K");
 	console.log(`\n完成：扫描 ${scanned} 个，迁移 ${migrated} 个，共 ${(bytes / 1024 ** 3).toFixed(2)} GiB${skipped ? `，跳过 / 失败 ${skipped} 个` : ""}。`);
 }
 
