@@ -9,6 +9,8 @@ import { TypeFilter, useTypeFilter, withType } from "../library/TypeFilter";
 import { FaceAvatar, invalidatePeople, mergePeople, peopleQuery, type Person, personName, personQuery, renamePerson } from "../people/model";
 import { PersonPicker } from "../people/PersonPicker";
 import { ReviewDialog } from "../people/ReviewDialog";
+import { CleanupDialog } from "../people/CleanupDialog";
+import { RebuildDialog } from "../people/RebuildDialog";
 import { alertDialog, confirmDialog } from "../ui/confirm";
 import { type MenuItem, openContextMenu } from "../ui/ContextMenu";
 import { IconCheck, IconChevronRight, IconClose, IconEdit, IconEyeOff, IconHeart, IconMerge, IconPeople } from "../ui/icons";
@@ -22,6 +24,7 @@ function usePersonActions() {
 	const navigate = useNavigate();
 	const [merging, setMerging] = useState<Person | null>(null);
 	const [reviewing, setReviewing] = useState<Person | null>(null);
+	const [cleaning, setCleaning] = useState<Person | null>(null);
 
 	const patch = async (p: Person, body: Record<string, unknown>) => {
 		try {
@@ -49,6 +52,7 @@ function usePersonActions() {
 			onSelect: () => void patch(p, { favorite: !p.favorite }),
 		},
 		review: { label: t.people.review, icon: <IconCheck size={18} />, onSelect: () => setReviewing(p) },
+		cleanup: { label: t.people.cleanup, icon: <IconCheck size={18} />, onSelect: () => setCleaning(p) },
 		merge: { label: t.people.mergeWith, icon: <IconMerge size={18} />, onSelect: () => setMerging(p) },
 		hide: { label: p.hidden ? t.people.unhide : t.people.hide, icon: <IconEyeOff size={18} />, onSelect: () => void toggleHidden(p) },
 	});
@@ -56,6 +60,7 @@ function usePersonActions() {
 	const dialogs = (
 		<>
 			{reviewing && <ReviewDialog person={reviewing} onClose={() => setReviewing(null)} />}
+			{cleaning && <CleanupDialog person={cleaning} onClose={() => setCleaning(null)} />}
 			{merging && (
 				<PersonPicker
 					title={t.people.mergeInto(personName(merging))}
@@ -88,6 +93,7 @@ function usePersonActions() {
  */
 export function PeoplePage() {
 	const [showHidden, setShowHidden] = useState(false);
+	const [rebuilding, setRebuilding] = useState(false);
 	useDocumentTitle(showHidden ? t.people.hiddenPeople : t.people.title);
 	const { data, error } = useQuery(peopleQuery(showHidden));
 	const { actions, dialogs } = usePersonActions();
@@ -113,6 +119,7 @@ export function PeoplePage() {
 			a.rename,
 			a.favorite,
 			a.review,
+			a.cleanup,
 			a.merge,
 			"sep",
 			a.hide,
@@ -163,6 +170,12 @@ export function PeoplePage() {
 						{t.people.hiddenCount(data.hidden)}
 					</button>
 				)}
+				{!showHidden && (
+					<button className="btn" onClick={() => setRebuilding(true)}>
+						<IconPeople size={18} />
+						{t.people.rebuild}
+					</button>
+				)}
 				{!!data?.items.length && (
 					<button className="btn" onClick={() => setSelected(new Set())}>
 						<IconCheck size={18} />
@@ -195,6 +208,7 @@ export function PeoplePage() {
 				</ul>
 			)}
 			{dialogs}
+			{rebuilding && <RebuildDialog onClose={() => setRebuilding(false)} />}
 		</div>
 	);
 }
@@ -353,7 +367,7 @@ export function PersonPage() {
 				</div>
 				<SlideshowButton key={`${personId}:${type}`} source={source} />
 				{/* “确认更多照片”和“添加名字”在头像旁边有按钮，其余收进“更多” */}
-				{a && <PageActions menu={[a.rename, a.favorite, a.merge, a.hide]} />}
+				{a && <PageActions menu={[a.rename, a.favorite, a.cleanup, a.merge, a.hide]} />}
 			</div>
 			{p && (
 				<div className="flex items-center gap-4">
@@ -373,6 +387,10 @@ export function PersonPage() {
 							<button className="btn" onClick={a!.review.onSelect}>
 								<IconCheck size={18} />
 								{t.people.review}
+							</button>
+							<button className="btn" onClick={a!.cleanup.onSelect}>
+								<IconCheck size={18} />
+								{t.people.cleanup}
 							</button>
 						</div>
 					</div>

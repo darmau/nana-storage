@@ -275,14 +275,19 @@ export const FACE_MIN_PX = 36;
 /**
  * 归入人物（类似 DBSCAN，和 Immich 的做法一样）：
  *  - 余弦相似度至少 FACE_MATCH_MIN 的两张脸算“像”。每张脸查 Vectorize 里最像的 FACE_MATCH_TOP_K 张。
- *  - 自己加上像的脸至少 FACE_CORE_MIN 张时是“核心”：附近有人物就归入（附近的脸按人物投票，相似度相加，得票最多的），
- *    没有就新建一个未命名的人物，并把附近还没有人物的脸一起归进去。否认过的人物（face_rejects）里的脸不算附近的脸。
+ *  - 自己加上像的脸至少 FACE_CORE_MIN 张时是“核心”：附近有人物就归入，没有就新建一个未命名的人物，并把附近还没有人物的脸一起归进去。
+ *    旧人物按相似度累加投票；已整理人物只有 face_anchors 里的可信锚点能参与，并改用每个人物最像的 3 个邻居的平均分竞争。
+ *    前两名差距不足 FACE_MATCH_MARGIN 时推迟，不强行归类。否认过的人物（face_rejects）里的脸不算附近的脸。
  *  - 不是核心、附近也没有人物的先推迟（state 1），由 Cron 再看一次，那时仍然没有就不归入（state 2）。
  * 每张脸 1 次 Vectorize 查询 + 1 次 D1 查询。
  */
 export const FACE_MATCH_MIN = 0.5;
 export const FACE_MATCH_TOP_K = 20;
 export const FACE_CORE_MIN = 3;
+/** 有可信锚点的人物参与时，每个人物取最像的最多 3 个有效邻居计算平均分，避免大人物靠成员数量获胜。 */
+export const FACE_MATCH_VOTE_TOP_K = 3;
+/** 前两个人物的竞争分数差距不足时不强行归类；没有第二名时不应用这个间距。 */
+export const FACE_MATCH_MARGIN = 0.05;
 
 /**
  * 每小时 Cron 处理推迟的和还没识别的脸（新照片的脸在 process 任务里当场识别），每次最多 FACE_CRON_BATCH 张，熔断时跳过，不会自我触发。

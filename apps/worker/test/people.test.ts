@@ -308,6 +308,65 @@ describe("recognition", () => {
 		await saveFaces(withIndex(), aid(6), scan(face(twin)), 0);
 		expect(await personOf(aid(6))).toBe(pa);
 	});
+
+	it("uses only trusted anchors for a cleaned person, so contaminated members cannot attract new faces", async () => {
+		const [a, b] = [randomVec(), randomVec()];
+		for (let i = 1; i <= 8; i++) await seedAsset(i);
+		for (let i = 1; i <= 3; i++) await saveFaces(withIndex(), aid(i), scan(face(near(a))), 0);
+		for (let i = 4; i <= 6; i++) await saveFaces(withIndex(), aid(i), scan(face(near(b))), 0);
+		const person = (await personOf(aid(1)))!;
+		const other = (await personOf(aid(4)))!;
+		// 模拟早期误合并：B 的全部自动成员也在 A 人物里。
+		await env.DB.batch([
+			env.DB.prepare("UPDATE faces SET person_id = ? WHERE person_id = ?").bind(person, other),
+			env.DB.prepare("DELETE FROM people WHERE id = ?").bind(other),
+			env.DB.prepare("INSERT INTO face_anchors (face_id, person_id, created_at) VALUES (?, ?, 0)")
+				.bind((await facesOf(aid(1)))[0]!.id, person),
+		]);
+
+		// B 的旧成员不再投票或凑核心，新的 B 不会被这个混合人物吸进去。
+		await saveFaces(withIndex(), aid(7), scan(face(near(b))), 0);
+		expect(await personOf(aid(7))).toBeNull();
+		expect((await facesOf(aid(7)))[0]!.state).toBe(FACE_STATE.deferred);
+		// 真正的 A 仍然可以凭一个可信锚点归入，不要求旧自动成员再来凑票。
+		await saveFaces(withIndex(), aid(8), scan(face(near(a))), 0);
+		expect(await personOf(aid(8))).toBe(person);
+	});
+
+	it("defers when the two anchored people are too close, and assigns when there is a clear winner", async () => {
+		const oneHot = (index: number, extra = 0) => Int8Array.from({ length: FACE_DIMS }, (_, i) => (i === index ? 127 : i === 1 ? extra : 0));
+		const a = oneHot(0);
+		const almostA = oneHot(0, 1);
+		for (let i = 1; i <= 3; i++) {
+			await seedAsset(i);
+			await saveFaces(env, aid(i), scan(face(i === 2 ? almostA : a)), 0);
+		}
+		const [fa, fb, incoming] = (await Promise.all([1, 2, 3].map(async (i) => (await facesOf(aid(i)))[0]!.id))) as [string, string, string];
+		const [pa, pb] = [aid(100), aid(101)];
+		await env.DB.batch([
+			env.DB.prepare("INSERT INTO people (id, name, created_at, updated_at) VALUES (?, 'A', 0, 0), (?, 'B', 0, 0)").bind(pa, pb),
+			env.DB.prepare("UPDATE faces SET person_id = ?, assigned = 2, state = 2 WHERE id = ?").bind(pa, fa),
+			env.DB.prepare("UPDATE faces SET person_id = ?, assigned = 2, state = 2 WHERE id = ?").bind(pb, fb),
+			env.DB.prepare("INSERT INTO face_anchors (face_id, person_id, created_at) VALUES (?, ?, 0), (?, ?, 0)").bind(fa, pa, fb, pb),
+		]);
+		await index.upsert([
+			{ id: fa, values: Array.from(a) },
+			{ id: fb, values: Array.from(almostA) },
+			{ id: incoming, values: Array.from(a) },
+		]);
+
+		expect(await recognizeFace(withIndex(), incoming, false)).toBe("deferred");
+		expect((await facesOf(aid(3)))[0]).toMatchObject({ person_id: null, state: FACE_STATE.deferred });
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM people").first()).toEqual({ n: 2 });
+
+		// B 改成明显不同的身份之后，同一张脸可以立即得到明确胜者。
+		const differentB = oneHot(1);
+		await env.DB.prepare("UPDATE faces SET embedding = ? WHERE id = ?").bind(differentB.buffer, fb).run();
+		await index.upsert([{ id: fb, values: Array.from(differentB) }]);
+		await env.DB.prepare("UPDATE faces SET state = 0 WHERE id = ?").bind(incoming).run();
+		expect(await recognizeFace(withIndex(), incoming, false)).toBe("assigned");
+		expect(await personOf(aid(3))).toBe(pa);
+	});
 });
 
 describe("people API", () => {
@@ -484,6 +543,74 @@ describe("people API", () => {
 		const review = await call(withIndex(), "GET", `/people/${a}/review`);
 		expect(review.json.items.map((i: { id: string }) => i.id)).toEqual([f7]);
 		expect((await call(env, "GET", `/people/${a}/review`)).json).toEqual({ items: [], unavailable: true });
+	});
+
+	it("cleans a mixed person from reviewed representatives and restores the exact snapshot on rollback", async () => {
+		const oneHot = (index: number, value = 127) => Int8Array.from({ length: FACE_DIMS }, (_, i) => (i === index ? value : 0));
+		const mixed = Int8Array.from({ length: FACE_DIMS }, (_, i) => (i < 2 ? 90 : 0));
+		const vectors = [oneHot(0), oneHot(0), oneHot(1), oneHot(1), oneHot(0, -127), mixed, oneHot(1)];
+		for (let i = 1; i <= vectors.length; i++) {
+			await seedAsset(i);
+			await saveFaces(env, aid(i), scan(face(vectors[i - 1]!)), 0);
+		}
+		const person = aid(100);
+		await env.DB.prepare("INSERT INTO people (id, name, created_at, updated_at) VALUES (?, 'Mixed', 0, 0)").bind(person).run();
+		await env.DB.prepare("UPDATE faces SET person_id = ?, assigned = 1, state = 2").bind(person).run();
+		const ids = (await Promise.all(vectors.map((_, i) => facesOf(aid(i + 1))))).map((f) => f[0]!.id);
+		// 一个旧手动标注：没有重新判断时，即使像负样本也不能被自动清掉。
+		await env.DB.prepare("UPDATE faces SET assigned = 2 WHERE id = ?").bind(ids[6]).run();
+
+		const representatives = await call<any>(env, "GET", `/people/${person}/cleanup/representatives`);
+		expect(representatives.status).toBe(200);
+		expect(representatives.json).toMatchObject({ total: 7, confirmed: 0 });
+		expect(representatives.json.items).toHaveLength(7);
+		expect(representatives.json.items[0].samples.length).toBeGreaterThan(0);
+
+		const answers = [{ faceId: ids[0], correct: true }, { faceId: ids[2], correct: false }];
+		const preview = await call<any>(env, "POST", `/people/${person}/cleanup/preview`, { answers });
+		expect(preview.status).toBe(200);
+		expect(preview.json).toMatchObject({ total: 7, anchored: 1, kept: 2, removed: 3, uncertain: 1 });
+		expect(preview.json.removeSample).toHaveLength(3);
+		expect(preview.json.uncertainSample).toHaveLength(1);
+		// 预览不写锚点、归属或否认。
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM face_anchors").first()).toEqual({ n: 0 });
+		expect((await facesOf(aid(4)))[0]).toMatchObject({ person_id: person, assigned: 1, state: 2 });
+
+		const applied = await call<any>(env, "POST", `/people/${person}/cleanup`, { answers });
+		expect(applied.status).toBe(200);
+		expect(applied.json).toMatchObject({ anchored: 1, kept: 2, removed: 3, uncertain: 1 });
+		expect(applied.json.cleanupId).toMatch(/^[0-9A-Z]{26}$/);
+		expect((await facesOf(aid(1)))[0]).toMatchObject({ person_id: person, assigned: 2, state: 2 });
+		expect(await env.DB.prepare("SELECT person_id FROM face_anchors WHERE face_id = ?").bind(ids[0]).first()).toEqual({ person_id: person });
+		for (const i of [2, 3, 4]) {
+			expect((await facesOf(aid(i + 1)))[0]).toMatchObject({ person_id: null, assigned: 0, state: 0 });
+			expect(await env.DB.prepare("SELECT 1 FROM face_rejects WHERE face_id = ? AND person_id = ?").bind(ids[i], person).first()).not.toBeNull();
+		}
+		expect((await facesOf(aid(6)))[0]).toMatchObject({ person_id: person, assigned: 1 }); // 边界样本
+		expect((await facesOf(aid(7)))[0]).toMatchObject({ person_id: person, assigned: 2 }); // 未回答的手动标注
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM face_cleanup_changes WHERE cleanup_id = ?").bind(applied.json.cleanupId).first()).toEqual({ n: 4 });
+
+		const rolledBack = await call<any>(env, "POST", `/people/${person}/cleanup/${applied.json.cleanupId}/rollback`);
+		expect(rolledBack.json).toEqual({ restored: 4, skipped: 0 });
+		for (let i = 0; i < vectors.length; i++) {
+			expect((await facesOf(aid(i + 1)))[0]!.person_id).toBe(person);
+			expect(await env.DB.prepare("SELECT 1 FROM face_rejects WHERE face_id = ? AND person_id = ?").bind(ids[i], person).first()).toBeNull();
+		}
+		expect((await facesOf(aid(1)))[0]).toMatchObject({ assigned: 1, state: 2 });
+		expect((await facesOf(aid(7)))[0]).toMatchObject({ assigned: 2, state: 2 });
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM face_anchors").first()).toEqual({ n: 0 });
+
+		// 再次整理后，一张移出的脸被用户手动改到别处：回滚其余三张，但不能覆盖这次更新的手动操作。
+		const again = await call<any>(env, "POST", `/people/${person}/cleanup`, { answers });
+		const other = aid(101);
+		await env.DB.batch([
+			env.DB.prepare("INSERT INTO people (id, name, created_at, updated_at) VALUES (?, 'Other', 0, 0)").bind(other),
+			env.DB.prepare("UPDATE faces SET person_id = ?, assigned = 2, state = 2 WHERE id = ?").bind(other, ids[3]),
+		]);
+		const secondRollback = await call<any>(env, "POST", `/people/${person}/cleanup/${again.json.cleanupId}/rollback`);
+		expect(secondRollback.json).toEqual({ restored: 3, skipped: 1 });
+		expect((await facesOf(aid(4)))[0]).toMatchObject({ person_id: other, assigned: 2 });
+		expect((await facesOf(aid(3)))[0]).toMatchObject({ person_id: person, assigned: 1 });
 	});
 
 	it("is behind authentication like every other route", async () => {

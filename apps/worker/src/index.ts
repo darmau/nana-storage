@@ -8,6 +8,7 @@ import { device } from "./device";
 import { conditionalGroups, dataEtag, etagMatches, noValidator, openSession } from "./dbcache";
 import { downloads } from "./downloads";
 import { files } from "./files";
+import { faceRebuilds } from "./face-rebuild";
 import { guardStub } from "./guard";
 import { cancelJobs, handleJobMessage, requeueAfterDevice, requeuePending, retryFailed, RETRY_FAILED_MAX } from "./jobs";
 import "./process"; // 注册 process / rotate / compress 任务
@@ -85,6 +86,7 @@ api.route("/live-photo", livephoto);
 api.route("/", library);
 api.route("/", similar);
 api.route("/", people);
+api.route("/", faceRebuilds);
 
 api.get("/assets/:id", async (c) => {
 	const id = c.req.param("id");

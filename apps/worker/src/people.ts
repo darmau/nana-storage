@@ -4,8 +4,10 @@ import {
 	FACE_CORE_MIN,
 	FACE_CRON_BATCH,
 	FACE_DIMS,
+	FACE_MATCH_MARGIN,
 	FACE_MATCH_MIN,
 	FACE_MATCH_TOP_K,
+	FACE_MATCH_VOTE_TOP_K,
 	FACE_MIN_PX,
 	FACE_MIN_SCORE,
 	FACE_MODEL_VER,
@@ -21,10 +23,17 @@ import {
 	type MaskStroke,
 } from "@nana/shared";
 import { derivedKey } from "./derived";
+import {
+	chooseRepresentatives,
+	planFaceCleanup,
+	representativeGroups,
+	type CleanupPlanItem,
+	type CleanupVectorFace,
+} from "./face-cleanup";
 import { guardStub } from "./guard";
 import { andType, offsetOf, page, TypeParam, typeCondition } from "./library";
 import type { FaceScan } from "./processor";
-import { asInt8, base64ToBytes, blobOf } from "./similar";
+import { asInt8, base64ToBytes, blobOf, normalize } from "./similar";
 import { ITEM_COLUMNS } from "./timeline";
 import { ulid } from "./ulid";
 
@@ -41,6 +50,8 @@ import { ulid } from "./ulid";
  *  - 新照片的脸在 process / faces 任务里当场识别；推迟的和漏掉的由每小时的 Cron 处理（每次最多 FACE_CRON_BATCH 张）。
  *  - 用户的操作优先：手动指定（assigned = 2）的脸、否认过的（face_rejects）人物都不会被自动处理改掉。
  *    否认之后移出来的脸改回待识别、当场重新识别（排除否认过的人物），可能归到本来该是的那个人。
+ *  - “整理人物”确认的可信锚点（face_anchors）会取代这个人物的普通成员参与识别；多个人物按最像的 3 个邻居平均分竞争，
+ *    前两名过近时推迟。这样已经拆干净的人物不会再被早期混入的自动成员继续污染。
  *  - 被打码盖住的脸（faces.masked，见 applyMaskToFaces）不参与识别：不属于任何人物、state = 3、不在 Vectorize 里，信息面板也不列出。
  *
  * 成本：每张脸识别 1 次 Vectorize 查询 + 几次 D1 读写；列表和“确认更多照片”只由用户打开页面触发，没有轮询。
@@ -150,6 +161,7 @@ export async function applyMaskToFaces(env: Env, assetId: string): Promise<{ mas
 				`UPDATE faces SET masked = 1, person_id = NULL, assigned = ${ASSIGNED.none}, state = ${FACE_STATE.ignored}, indexed = 0
 				 WHERE id IN (${marks(hide.length)})`,
 			).bind(...hide),
+			env.DB.prepare(`DELETE FROM face_anchors WHERE face_id IN (${marks(hide.length)})`).bind(...hide),
 		);
 	}
 	if (show.length) {
@@ -246,7 +258,7 @@ async function upsertFaceVectors(env: Env, rows: { id: string; embedding: Int8Ar
 }
 
 /** 补写已经在 D1 里的人脸：写入 Vectorize，成功后标记 indexed。 */
-async function indexFaces(env: Env, rows: { id: string; embedding: Int8Array }[]): Promise<number> {
+export async function indexFaces(env: Env, rows: { id: string; embedding: Int8Array }[]): Promise<number> {
 	if (!(await upsertFaceVectors(env, rows))) return 0;
 	for (let i = 0; i < rows.length; i += CHUNK) {
 		const chunk = rows.slice(i, i + CHUNK).map((r) => r.id);
@@ -296,13 +308,75 @@ async function neighborRows(env: Env, ids: string[]): Promise<NeighborRow[]> {
 	return ids.flatMap((id) => byId.get(id) ?? []);
 }
 
-/** 附近的脸按人物投票（相似度相加），得票最多的人物；附近没有人物时返回 null。 */
-function votePerson(near: NeighborRow[], score: Map<string, number>): string | null {
-	const votes = new Map<string, number>();
-	for (const r of near) if (r.person_id) votes.set(r.person_id, (votes.get(r.person_id) ?? 0) + (score.get(r.id) ?? 0));
-	let best: string | null = null;
-	for (const [id, v] of votes) if (best === null || v > votes.get(best)!) best = id;
-	return best;
+interface AnchorRules {
+	/** 有这些人物的可信锚点出现在邻居里（face_id → person_id）。 */
+	anchorPersonByFace: Map<string, string>;
+	/** 附近涉及的人物里，哪些已经整理过。它们的普通成员不再参与识别。 */
+	anchoredPeople: Set<string>;
+}
+type AnchorQueryRow = { face_id: string | null; person_id: string };
+
+/** 两条小查询即可区分锚点和已整理人物，不需要把人物的全部锚点读出来。 */
+async function anchorRules(env: Env, near: NeighborRow[]): Promise<AnchorRules> {
+	const faceIds = near.map((r) => r.id);
+	const personIds = [...new Set(near.flatMap((r) => r.person_id ?? []))];
+	if (!faceIds.length || !personIds.length) return { anchorPersonByFace: new Map(), anchoredPeople: new Set() };
+	const rows = await env.DB.batch<AnchorQueryRow>([
+		env.DB.prepare(`SELECT face_id, person_id FROM face_anchors WHERE face_id IN (${marks(faceIds.length)})`).bind(...faceIds),
+		env.DB.prepare(
+			`SELECT NULL AS face_id, person_id FROM face_anchors WHERE person_id IN (${marks(personIds.length)}) GROUP BY person_id`,
+		).bind(...personIds),
+	]);
+	const anchorPersonByFace = new Map<string, string>();
+	const anchoredPeople = new Set<string>();
+	for (const result of rows) for (const r of result?.results ?? []) {
+		anchoredPeople.add(r.person_id);
+		if (r.face_id) anchorPersonByFace.set(r.face_id, r.person_id);
+	}
+	return { anchorPersonByFace, anchoredPeople };
+}
+
+interface PersonVote {
+	personId: string | null;
+	/** 有锚点参与竞争时，前两名太接近；不能把不确定的结果当成新事实继续扩散。 */
+	ambiguous: boolean;
+}
+
+/**
+ * 旧人物保持原来的相似度累加投票。只要附近涉及已整理人物，就切换成竞争评分：
+ * 每个人物最多取最像的 3 个有效邻居计算平均分，已整理人物还只允许可信锚点进入 near。
+ * 这样大人物不再靠数量获胜，前两名过近时返回 ambiguous。
+ */
+function votePerson(near: NeighborRow[], score: Map<string, number>, rules: AnchorRules): PersonVote {
+	const votes = new Map<string, number[]>();
+	for (const r of near) if (r.person_id) {
+		const list = votes.get(r.person_id) ?? [];
+		list.push(score.get(r.id) ?? 0);
+		votes.set(r.person_id, list);
+	}
+	if (!rules.anchoredPeople.size) {
+		let best: string | null = null;
+		let bestScore = -Infinity;
+		for (const [id, scores] of votes) {
+			const total = scores.reduce((sum, value) => sum + value, 0);
+			if (best === null || total > bestScore) {
+				best = id;
+				bestScore = total;
+			}
+		}
+		return { personId: best, ambiguous: false };
+	}
+	const ranked = [...votes].map(([personId, scores]) => {
+		scores.sort((a, b) => b - a);
+		const top = scores.slice(0, FACE_MATCH_VOTE_TOP_K);
+		return { personId, score: top.reduce((sum, value) => sum + value, 0) / top.length };
+	}).sort((a, b) => b.score - a.score || a.personId.localeCompare(b.personId));
+	const best = ranked[0];
+	const second = ranked[1];
+	return {
+		personId: best?.personId ?? null,
+		ambiguous: !!best && !!second && best.score - second.score < FACE_MATCH_MARGIN,
+	};
 }
 
 /**
@@ -329,11 +403,17 @@ export async function recognizeFace(env: Env, faceId: string, final: boolean): P
 		.all<{ person_id: string }>();
 	const rejected = new Set(rejects.map((r) => r.person_id));
 
-	// 否认过的人物里的脸不算邻居：既不投票，也不凑“核心”，否则移出来的脸会自己成一个人物
-	const near = all.filter((r) => !r.person_id || !rejected.has(r.person_id));
+	// 否认过的人物里的脸不算邻居：既不投票，也不凑“核心”，否则移出来的脸会自己成一个人物。
+	const candidates = all.filter((r) => !r.person_id || !rejected.has(r.person_id));
+	const rules = await anchorRules(env, candidates);
+	// 已整理人物的自动成员既不能投票，也不能凑核心；只有用户重新确认过的锚点可以参与。
+	const near = candidates.filter((r) =>
+		!r.person_id || !rules.anchoredPeople.has(r.person_id) || rules.anchorPersonByFace.get(r.id) === r.person_id,
+	);
 	const core = near.length + 1 >= FACE_CORE_MIN;
-	let person = votePerson(near, score);
-	if (!person && !core) {
+	const vote = votePerson(near, score, rules);
+	let person = vote.personId;
+	if (vote.ambiguous || (!person && !core)) {
 		await env.DB.prepare("UPDATE faces SET state = ? WHERE id = ?")
 			.bind(final ? FACE_STATE.done : FACE_STATE.deferred, faceId)
 			.run();
@@ -671,6 +751,12 @@ people.post("/people/:id/merge", async (c) => {
 	const now = Date.now();
 	await c.env.DB.batch([
 		c.env.DB.prepare(`UPDATE faces SET person_id = ? WHERE person_id IN (${marks(list.length)})`).bind(id, ...list),
+		// 整理出的可信锚点跟随后的人物合并；目标已有同一锚点时保留目标记录。
+		c.env.DB.prepare(
+			`INSERT OR IGNORE INTO face_anchors (face_id, person_id, created_at)
+			 SELECT face_id, ?, created_at FROM face_anchors WHERE person_id IN (${marks(list.length)})`,
+		).bind(id, ...list),
+		c.env.DB.prepare(`DELETE FROM face_anchors WHERE person_id IN (${marks(list.length)})`).bind(...list),
 		// 合并进来的脸以前被否认过属于 :id 的，否认作废（用户现在说它们是同一个人）
 		c.env.DB.prepare(
 			`DELETE FROM face_rejects WHERE person_id = ? AND face_id IN (SELECT id FROM faces WHERE person_id = ?)`,
@@ -710,10 +796,14 @@ people.post("/people/:id/remove", async (c) => {
 	let removed = 0;
 	for (let i = 0; i < assetIds.length; i += CHUNK - 2) {
 		const chunk = assetIds.slice(i, i + CHUNK - 2);
-		const [, res] = await c.env.DB.batch([
+		const [, , res] = await c.env.DB.batch([
 			c.env.DB.prepare(
 				`INSERT OR IGNORE INTO face_rejects (face_id, person_id)
 				 SELECT id, ? FROM faces WHERE person_id = ? AND asset_id IN (${marks(chunk.length)})`,
+			).bind(id, id, ...chunk),
+			c.env.DB.prepare(
+				`DELETE FROM face_anchors WHERE person_id = ? AND face_id IN
+				 (SELECT id FROM faces WHERE person_id = ? AND asset_id IN (${marks(chunk.length)}))`,
 			).bind(id, id, ...chunk),
 			c.env.DB.prepare(
 				`UPDATE faces SET ${UNASSIGN}
@@ -754,7 +844,7 @@ people.post("/people/:id/reassign", async (c) => {
 	let moved = 0;
 	for (let i = 0; i < body.assetIds.length; i += CHUNK - 4) {
 		const chunk = body.assetIds.slice(i, i + CHUNK - 4);
-		const [, , res] = await c.env.DB.batch([
+		const [, , , res] = await c.env.DB.batch([
 			c.env.DB.prepare(
 				`INSERT OR IGNORE INTO face_rejects (face_id, person_id)
 				 SELECT id, ? FROM faces WHERE person_id = ? AND asset_id IN (${marks(chunk.length)})`,
@@ -764,6 +854,10 @@ people.post("/people/:id/reassign", async (c) => {
 				 AND face_id IN (SELECT id FROM faces WHERE person_id = ? AND asset_id IN (${marks(chunk.length)}))`,
 			).bind(target, id, ...chunk),
 			c.env.DB.prepare(
+				`DELETE FROM face_anchors WHERE person_id = ? AND face_id IN
+				 (SELECT id FROM faces WHERE person_id = ? AND asset_id IN (${marks(chunk.length)}))`,
+			).bind(id, id, ...chunk),
+			c.env.DB.prepare(
 				`UPDATE faces SET person_id = ?, assigned = ${ASSIGNED.manual}, state = ${FACE_STATE.done}
 				 WHERE person_id = ? AND asset_id IN (${marks(chunk.length)}) RETURNING id`,
 			).bind(target, id, ...chunk),
@@ -772,6 +866,265 @@ people.post("/people/:id/reassign", async (c) => {
 	}
 	await c.env.DB.prepare("UPDATE people SET updated_at = ? WHERE id = ?").bind(now, target).run();
 	return c.json({ personId: target, moved });
+});
+
+// ---------------------------------------------------------------- 人物整理（可信代表脸、预览、快照回滚）
+
+interface CleanupRow extends FaceRefRow {
+	assigned: number;
+	state: number;
+	embedding: ArrayBuffer;
+	px: number;
+	score: number;
+	sharpness: number;
+}
+interface CleanupFace extends CleanupVectorFace {
+	row: CleanupRow;
+	ref: FaceRef | null;
+}
+
+/** 只读这个人物的现有向量；重新整理不需要 Vectorize，也不需要重新运行人脸模型。 */
+async function cleanupFaces(env: Env, personId: string): Promise<CleanupFace[]> {
+	const { results } = await env.DB.prepare(
+		`SELECT ${FACE_REF_COLUMNS}, f.assigned, f.state, f.embedding, f.px, f.score, f.sharpness
+		 FROM faces f ${FACE_REF_JOIN} WHERE f.person_id = ? AND f.masked = 0 AND ${VISIBLE}`,
+	)
+		.bind(personId)
+		.all<CleanupRow>();
+	return results.flatMap((row) => {
+		const embedding = asInt8(row.embedding);
+		if (embedding.length !== FACE_DIMS) return [];
+		const vector = normalize(embedding);
+		if (!vector) return [];
+		return [{
+			id: row.id,
+			row,
+			ref: faceRef(row),
+			vector,
+			assigned: row.assigned,
+			quality: row.px * row.score * Math.min(row.sharpness, 200),
+		}];
+	});
+}
+
+async function cleanupAnchors(env: Env, personId: string, faces: CleanupFace[]): Promise<Set<string>> {
+	const ids = new Set(faces.map((f) => f.id));
+	const { results } = await env.DB.prepare("SELECT face_id FROM face_anchors WHERE person_id = ?").bind(personId).all<{ face_id: string }>();
+	return new Set(results.map((r) => r.face_id).filter((id) => ids.has(id)));
+}
+
+const CleanupBody = z
+	.object({ answers: z.array(z.object({ faceId: ID, correct: z.boolean() })).min(1).max(40) })
+	.superRefine((body, ctx) => {
+		if (new Set(body.answers.map((a) => a.faceId)).size !== body.answers.length)
+			ctx.addIssue({ code: "custom", message: "duplicate face answer" });
+	});
+
+interface PreparedCleanup {
+	faces: CleanupFace[];
+	anchors: Set<string>;
+	plan: CleanupPlanItem[];
+}
+async function prepareCleanup(env: Env, personId: string, answers: Map<string, boolean>): Promise<PreparedCleanup | { error: string }> {
+	const faces = await cleanupFaces(env, personId);
+	const ids = new Set(faces.map((f) => f.id));
+	if ([...answers.keys()].some((id) => !ids.has(id))) return { error: "face not in person" };
+	const anchors = await cleanupAnchors(env, personId, faces);
+	const plan = planFaceCleanup(faces, answers, anchors, ASSIGNED.manual);
+	if (!plan) return { error: "at least one correct representative is required" };
+	return { faces, anchors, plan };
+}
+
+function cleanupSample(faces: CleanupFace[], plan: CleanupPlanItem[], decision: CleanupPlanItem["decision"]) {
+	const byId = new Map(faces.map((f) => [f.id, f]));
+	return plan.flatMap((p) => {
+		if (p.decision !== decision) return [];
+		const ref = byId.get(p.faceId)?.ref;
+		return ref ? [{ ...ref, positive: p.positive, negative: p.negative }] : [];
+	}).slice(0, 24);
+}
+
+function cleanupCounts(plan: CleanupPlanItem[]) {
+	return {
+		total: plan.length,
+		anchored: plan.filter((p) => p.decision === "anchor").length,
+		kept: plan.filter((p) => p.decision === "keep").length,
+		removed: plan.filter((p) => p.decision === "remove").length,
+		uncertain: plan.filter((p) => p.decision === "uncertain").length,
+	};
+}
+
+/** 清晰且彼此差异大的代表脸。每组附最相似的几张脸，避免只凭一张异常照片判断。 */
+people.get("/people/:id/cleanup/representatives", async (c) => {
+	const id = ID.parse(c.req.param("id"));
+	if (!(await c.env.DB.prepare("SELECT 1 FROM people WHERE id = ?").bind(id).first())) return c.json({ error: "not found" }, 404);
+	const faces = await cleanupFaces(c.env, id);
+	const anchors = await cleanupAnchors(c.env, id, faces);
+	const selectable = faces.filter((f) => f.ref);
+	const representatives = chooseRepresentatives(selectable, anchors);
+	const groups = representativeGroups(faces, representatives);
+	const byId = new Map(faces.map((f) => [f.id, f]));
+	return c.json({
+		total: faces.length,
+		confirmed: anchors.size,
+		items: groups.flatMap((g) => {
+			const face = byId.get(g.faceId)?.ref;
+			if (!face) return [];
+			return [{
+				face,
+				count: g.count,
+				samples: g.sampleIds.flatMap((faceId) => byId.get(faceId)?.ref ?? []),
+			}];
+		}),
+	});
+});
+
+/** 执行之前用同一套纯计算返回影响范围和边界样本，不写任何数据。 */
+people.post("/people/:id/cleanup/preview", async (c) => {
+	const id = ID.parse(c.req.param("id"));
+	const body = CleanupBody.parse(await c.req.json());
+	const prepared = await prepareCleanup(c.env, id, new Map(body.answers.map((a) => [a.faceId, a.correct])));
+	if ("error" in prepared) return c.json({ error: prepared.error }, 400);
+	return c.json({
+		...cleanupCounts(prepared.plan),
+		removeSample: cleanupSample(prepared.faces, prepared.plan, "remove"),
+		uncertainSample: cleanupSample(prepared.faces, prepared.plan, "uncertain"),
+	});
+});
+
+interface CleanupChange {
+	face: CleanupFace;
+	action: "anchor" | "remove";
+	previousAnchorPersonId: string | null;
+	rejectExisted: boolean;
+}
+
+/** 执行整理并逐张保存之前的状态。分批写入失败时，已经写入的部分也有快照，可以走同一个回滚接口。 */
+people.post("/people/:id/cleanup", async (c) => {
+	const personId = ID.parse(c.req.param("id"));
+	const body = CleanupBody.parse(await c.req.json());
+	const prepared = await prepareCleanup(c.env, personId, new Map(body.answers.map((a) => [a.faceId, a.correct])));
+	if ("error" in prepared) return c.json({ error: prepared.error }, 400);
+	const byId = new Map(prepared.faces.map((f) => [f.id, f]));
+	const changes: CleanupChange[] = prepared.plan.flatMap((p) => {
+		if (p.decision !== "anchor" && p.decision !== "remove") return [];
+		const face = byId.get(p.faceId)!;
+		// 重复提交已经确认过的锚点不产生空快照。
+		if (p.decision === "anchor" && prepared.anchors.has(p.faceId) && face.assigned === ASSIGNED.manual) return [];
+		return [{ face, action: p.decision, previousAnchorPersonId: prepared.anchors.has(p.faceId) ? personId : null, rejectExisted: false }];
+	});
+	if (!changes.length) return c.json({ cleanupId: null, ...cleanupCounts(prepared.plan) });
+
+	const rejected = new Set<string>();
+	for (let i = 0; i < changes.length; i += CHUNK - 1) {
+		const chunk = changes.slice(i, i + CHUNK - 1);
+		const { results } = await c.env.DB.prepare(
+			`SELECT face_id FROM face_rejects WHERE person_id = ? AND face_id IN (${marks(chunk.length)})`,
+		)
+			.bind(personId, ...chunk.map((ch) => ch.face.id))
+			.all<{ face_id: string }>();
+		for (const r of results) rejected.add(r.face_id);
+	}
+	for (const ch of changes) ch.rejectExisted = rejected.has(ch.face.id);
+
+	const cleanupId = ulid();
+	const now = Date.now();
+	await c.env.DB.prepare("INSERT INTO face_cleanups (id, person_id, created_at) VALUES (?, ?, ?)").bind(cleanupId, personId, now).run();
+	// 每张脸最多 5 条语句；小批写入避免超过 D1 的批量限制。
+	for (let i = 0; i < changes.length; i += 12) {
+		const chunk = changes.slice(i, i + 12);
+		const stmts: D1PreparedStatement[] = [];
+		for (const ch of chunk) {
+			const f = ch.face;
+			stmts.push(
+				c.env.DB.prepare(
+					`INSERT INTO face_cleanup_changes
+					 (cleanup_id, face_id, action, previous_person_id, previous_assigned, previous_state, previous_anchor_person_id, reject_existed)
+					 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+				).bind(cleanupId, f.id, ch.action, personId, f.assigned, f.row.state, ch.previousAnchorPersonId, ch.rejectExisted ? 1 : 0),
+				c.env.DB.prepare("DELETE FROM face_anchors WHERE face_id = ?").bind(f.id),
+			);
+			if (ch.action === "anchor") {
+				stmts.push(
+					c.env.DB.prepare("INSERT INTO face_anchors (face_id, person_id, created_at) VALUES (?, ?, ?)").bind(f.id, personId, now),
+					c.env.DB.prepare(`UPDATE faces SET person_id = ?, assigned = ${ASSIGNED.manual}, state = ${FACE_STATE.done} WHERE id = ?`).bind(personId, f.id),
+					c.env.DB.prepare("DELETE FROM face_rejects WHERE face_id = ? AND person_id = ?").bind(f.id, personId),
+				);
+			} else {
+				stmts.push(
+					c.env.DB.prepare("INSERT OR IGNORE INTO face_rejects (face_id, person_id) VALUES (?, ?)").bind(f.id, personId),
+					c.env.DB.prepare(`UPDATE faces SET ${UNASSIGN} WHERE id = ?`).bind(f.id),
+				);
+			}
+		}
+		await c.env.DB.batch(stmts);
+	}
+	await c.env.DB.prepare("UPDATE people SET updated_at = ? WHERE id = ?").bind(now, personId).run();
+	return c.json({ cleanupId, ...cleanupCounts(prepared.plan) });
+});
+
+/**
+ * 撤销一次整理。之后又被手动修改的脸不动；只是系统自动重新归到其他人物的脸可以恢复。
+ * 快照同时恢复锚点和 face_rejects，避免归属恢复了、识别约束却没恢复。
+ */
+people.post("/people/:id/cleanup/:cleanupId/rollback", async (c) => {
+	const personId = ID.parse(c.req.param("id"));
+	const cleanupId = ID.parse(c.req.param("cleanupId"));
+	const cleanup = await c.env.DB.prepare("SELECT 1 FROM face_cleanups WHERE id = ? AND person_id = ? AND reverted_at IS NULL")
+		.bind(cleanupId, personId)
+		.first();
+	if (!cleanup) return c.json({ error: "not found" }, 404);
+	const { results: changes } = await c.env.DB.prepare(
+		`SELECT face_id, action, previous_person_id, previous_assigned, previous_state, previous_anchor_person_id, reject_existed
+		 FROM face_cleanup_changes WHERE cleanup_id = ? ORDER BY rowid DESC`,
+	).bind(cleanupId).all<{
+		face_id: string;
+		action: "anchor" | "remove";
+		previous_person_id: string | null;
+		previous_assigned: number;
+		previous_state: number;
+		previous_anchor_person_id: string | null;
+		reject_existed: number;
+	}>();
+	let restored = 0;
+	let skipped = 0;
+	for (let i = 0; i < changes.length; i += 20) {
+		const chunk = changes.slice(i, i + 20);
+		const { results: current } = await c.env.DB.prepare(
+			`SELECT id, person_id, assigned FROM faces WHERE id IN (${marks(chunk.length)})`,
+		).bind(...chunk.map((ch) => ch.face_id)).all<{ id: string; person_id: string | null; assigned: number }>();
+		const byId = new Map(current.map((f) => [f.id, f]));
+		const stmts: D1PreparedStatement[] = [];
+		for (const ch of chunk) {
+			const face = byId.get(ch.face_id);
+			if (!face) continue;
+			const changedAgain = ch.action === "anchor"
+				? face.person_id !== personId || face.assigned !== ASSIGNED.manual
+				: face.assigned === ASSIGNED.manual;
+			if (changedAgain) {
+				skipped++;
+				continue;
+			}
+			stmts.push(
+				c.env.DB.prepare("UPDATE faces SET person_id = ?, assigned = ?, state = ? WHERE id = ?")
+					.bind(ch.previous_person_id, ch.previous_assigned, ch.previous_state, ch.face_id),
+				c.env.DB.prepare("DELETE FROM face_anchors WHERE face_id = ?").bind(ch.face_id),
+			);
+			if (ch.previous_anchor_person_id)
+				stmts.push(c.env.DB.prepare("INSERT INTO face_anchors (face_id, person_id, created_at) VALUES (?, ?, ?)")
+					.bind(ch.face_id, ch.previous_anchor_person_id, Date.now()));
+			stmts.push(ch.reject_existed
+				? c.env.DB.prepare("INSERT OR IGNORE INTO face_rejects (face_id, person_id) VALUES (?, ?)").bind(ch.face_id, personId)
+				: c.env.DB.prepare("DELETE FROM face_rejects WHERE face_id = ? AND person_id = ?").bind(ch.face_id, personId));
+			restored++;
+		}
+		if (stmts.length) await c.env.DB.batch(stmts);
+	}
+	await c.env.DB.batch([
+		c.env.DB.prepare("UPDATE face_cleanups SET reverted_at = ? WHERE id = ?").bind(Date.now(), cleanupId),
+		c.env.DB.prepare("UPDATE people SET updated_at = ? WHERE id = ?").bind(Date.now(), personId),
+	]);
+	return c.json({ restored, skipped });
 });
 
 /**
@@ -784,9 +1137,10 @@ people.get("/people/:id/review", async (c) => {
 	if (!index) return c.json({ items: [], unavailable: true });
 	const { results: seeds } = await c.env.DB.prepare(
 		`SELECT f.embedding FROM faces f JOIN assets a ON a.id = f.asset_id WHERE f.person_id = ? AND ${VISIBLE}
-		 ORDER BY f.assigned = ${ASSIGNED.manual} DESC, f.px * f.score DESC LIMIT ?`,
+		 ORDER BY EXISTS (SELECT 1 FROM face_anchors an WHERE an.face_id = f.id AND an.person_id = ?) DESC,
+		          f.assigned = ${ASSIGNED.manual} DESC, f.px * f.score DESC LIMIT ?`,
 	)
-		.bind(id, FACE_REVIEW_SEEDS)
+		.bind(id, id, FACE_REVIEW_SEEDS)
 		.all<{ embedding: ArrayBuffer }>();
 	const best = new Map<string, number>();
 	for (const s of seeds) {
@@ -865,6 +1219,7 @@ people.post("/faces/:id/assign", async (c) => {
 		}
 	}
 	stmts.push(
+		c.env.DB.prepare("DELETE FROM face_anchors WHERE face_id = ?").bind(faceId),
 		c.env.DB.prepare(
 			`UPDATE faces SET person_id = ?, assigned = ${ASSIGNED.manual}, state = ${FACE_STATE.done} WHERE id = ?`,
 		).bind(personId, faceId),
@@ -883,8 +1238,9 @@ people.post("/faces/:id/reject", async (c) => {
 		.bind(faceId, personId)
 		.first<{ ok: number | null }>();
 	if (!ok?.ok) return c.json({ error: "not found" }, 404);
-	const [, res] = await c.env.DB.batch([
+	const [, , res] = await c.env.DB.batch([
 		c.env.DB.prepare("INSERT OR IGNORE INTO face_rejects (face_id, person_id) VALUES (?, ?)").bind(faceId, personId),
+		c.env.DB.prepare("DELETE FROM face_anchors WHERE face_id = ?").bind(faceId),
 		c.env.DB.prepare(`UPDATE faces SET ${UNASSIGN} WHERE id = ? AND person_id = ? RETURNING state`).bind(faceId, personId),
 	]);
 	if ((res?.results[0] as { state: number } | undefined)?.state === FACE_STATE.pending) await recognizeRejected(c.env, [faceId]);
