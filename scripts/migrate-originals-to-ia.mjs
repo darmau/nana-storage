@@ -16,16 +16,27 @@
 //   - wrangler 已登录（npx wrangler login），用于执行 D1 查询和更新；
 //   - R2 API 令牌（对象读写，只给 nana-photos 桶），从环境变量读：
 //       R2_ACCESS_KEY_ID / R2_SECRET_ACCESS_KEY
-//     CLOUDFLARE_ACCOUNT_ID 不给时从 wrangler whoami 取。
-//   令牌只在本进程内使用，不写盘。创建：Cloudflare 后台 › R2 › 管理 API 令牌。
+//     也可以写进 scripts/r2.local（每行 KEY=VALUE，*.local 已被 .gitignore 忽略，不会提交），
+//     脚本启动时自动加载；环境变量优先。CLOUDFLARE_ACCOUNT_ID 不给时从 wrangler whoami 取。
+//   创建：Cloudflare 后台 › R2 › 管理 API 令牌。
 //
 // 成本：每个文件一次 CopyObject + 一次 DeleteObject（A 类操作）和一次 HEAD（B 类），无流量费。
 // 注意：如果 oa/ 已经配了转 IA 的生命周期规则，复制进去的对象也按上传时间计时；
 //   IA 有 30 天最低存储期，刚迁移就删除旧对象没有额外费用，但之后 30 天内再删新对象会按剩余天数收费。
 import { spawnSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+// 本地凭据文件 scripts/r2.local（KEY=VALUE，*.local 已被 .gitignore 忽略）；环境变量优先。
+try {
+	for (const line of readFileSync(new URL("./r2.local", import.meta.url), "utf8").split("\n")) {
+		const m = /^\s*([A-Z0-9_]+)\s*=\s*(\S+)\s*$/.exec(line);
+		if (m && !(m[1] in process.env)) process.env[m[1]] = m[2];
+	}
+} catch {
+	// 没有本地文件就只靠环境变量
+}
 
 const APPLY = process.argv.includes("--apply");
 const argOf = (name, def) => {
