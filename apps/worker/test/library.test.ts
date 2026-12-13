@@ -354,8 +354,13 @@ describe("favorites, trash and batch", () => {
 		await seed(1, { deleted: Date.now() });
 		await seed(2, { deleted: Date.now() });
 		await seed(3);
-		expect((await call("POST", "/trash/empty")).json).toEqual({ deleted: 2, remaining: 0 });
-		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM assets").first("n")).toBe(1);
+		// 非阻塞：只记下 cutoff 并投递队列，不立即删除（真正的删除由 drainTrashPurge 模拟队列消费者）
+		expect((await call("POST", "/trash/empty")).json).toEqual({ active: true, remaining: 2 });
+		expect((await call("GET", "/trash/status")).json).toEqual({ active: true, remaining: 2 });
+		const list = await call("GET", "/trash/assets");
+		expect(list.json.items).toHaveLength(2);
+		expect(list.json.purging).toEqual([true, true]);
+		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM assets").first("n")).toBe(3);
 	});
 
 	it("replaces an abandoned upload when the same files are uploaded again", async () => {

@@ -39,6 +39,9 @@ export interface TileMark {
 /** 列表里每个格子的标记（只有主题的样本列表有），没有时为 null。 */
 export const TileMarks = createContext<ReadonlyMap<string, TileMark> | null>(null);
 
+/** 回收站里正在等待清空（置灰）的条目 id，没有清空进行时是 null。由回收站列表根据服务端返回的 purging 计算。 */
+export const Purging = createContext<ReadonlySet<string> | null>(null);
+
 interface Props {
 	item: TimelineItem;
 	top: number;
@@ -67,6 +70,7 @@ export const Tile = memo(function Tile({ item, top, left, width, height, scope, 
 	const isSelected = selected.has(id);
 	const menu = useAssetMenu();
 	const mark = useContext(TileMarks)?.get(id);
+	const purging = useContext(Purging)?.has(id);
 	const processing = useProcessing(id);
 
 	// 加载失败（比如快速滚动触发了限速）时，5 秒后重试一次，只重试一次。
@@ -163,13 +167,15 @@ export const Tile = memo(function Tile({ item, top, left, width, height, scope, 
 					ref={markIfLoaded}
 					onLoad={markLoaded}
 					onError={() => setFailed(true)}
-					className={`thumb h-full w-full object-cover transition duration-150 ${isSelected ? "scale-[0.86] rounded-md" : "group-hover:brightness-[0.92]"} ${failed ? "invisible" : ""}`}
+					className={`thumb h-full w-full object-cover transition duration-150 ${isSelected ? "scale-[0.86] rounded-md" : "group-hover:brightness-[0.92]"} ${failed ? "invisible" : ""} ${purging ? "grayscale opacity-50" : ""}`}
 				/>
 			</button>
 			{/* 反例：整张压暗，一眼就能和正例分开 */}
 			{mark?.label === -1 && <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/55" />}
 			{/* 编辑 / 拼接 / 切割之后，新图生成之前 */}
 			{processing && <span role="img" aria-label={t.viewer.processingVeil} className="pointer-events-none absolute inset-0 bg-black/55" />}
+			{/* 清空回收站：等待永久删除的条目置灰 */}
+			{purging && <span role="img" aria-label={t.trash.purging} className="pointer-events-none absolute inset-0 bg-white/20" />}
 			{/* 悬停时顶部加一点暗色，让白色勾选框在浅色照片上也看得清 */}
 			<span
 				aria-hidden="true"

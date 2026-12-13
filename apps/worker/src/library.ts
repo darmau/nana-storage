@@ -18,6 +18,7 @@ import { guardStub } from "./guard";
 import { createJob } from "./jobs";
 import { applyMaskToFaces } from "./people";
 import { deleteAssetsPermanently } from "./purge";
+import { purgeCutoff, purgeRemaining, startTrashPurge } from "./trash-purge";
 import { searchSource, updateSearchDescription } from "./search";
 import { descSearch, searchDescriptions, syncDesc } from "./desc-search";
 import { ITEM_COLUMNS, type TimelineItem, toItem } from "./timeline";
@@ -627,23 +628,32 @@ library.get("/recent/assets", async (c) =>
 	),
 );
 
-library.get("/trash/assets", async (c) =>
-	c.json(
-		await page(
-			c.env,
-			`SELECT ${ITEM_COLUMNS} FROM assets a WHERE a.deleted_at IS NOT NULL ORDER BY a.deleted_at DESC, a.id DESC`,
-			[],
-			offsetOf(c.req.query("offset")),
-		),
-	),
-);
+library.get("/trash/assets", async (c) => {
+	const env = c.env;
+	const offset = offsetOf(c.req.query("offset"));
+	const cutoff = (await purgeCutoff(env))?.cutoff ?? null;
+	// 回收站列表带 ETag（library 组）；cutoff 变化时（点清空 / 清空完成）startTrashPurge / drainTrashPurge 会手动 bump library，
+	// 所以这里的 purging（deleted_at <= cutoff 置灰）和 ETag 始终一致。
+	const { results } = await env.DB.prepare(
+		`SELECT ${ITEM_COLUMNS}, a.deleted_at FROM assets a WHERE a.deleted_at IS NOT NULL ORDER BY a.deleted_at DESC, a.id DESC LIMIT ? OFFSET ?`,
+	)
+		.bind(PAGE + 1, offset)
+		.all<(Parameters<typeof toItem>[0] & { deleted_at: number | null })>();
+	const rows = results.slice(0, PAGE);
+	const items = rows.map(toItem);
+	const next = results.length > PAGE ? offset + PAGE : null;
+	const purging = rows.map((r) => cutoff !== null && (r.deleted_at ?? 0) <= cutoff);
+	return c.json({ items, next, purging });
+});
 
-/** 清空回收站：每次最多 1000 个，前端循环调用直到 remaining 为 0。 */
-library.post("/trash/empty", async (c) => {
-	const { results } = await c.env.DB.prepare("SELECT id FROM assets WHERE deleted_at IS NOT NULL LIMIT 1000").all<{ id: string }>();
-	const deleted = await deleteAssetsPermanently(c.env, results.map((r) => r.id));
-	const rest = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM assets WHERE deleted_at IS NOT NULL").first<{ n: number }>();
-	return c.json({ deleted, remaining: rest!.n });
+/** 清空回收站：非阻塞，只记下 cutoff 并投递队列消息，真正的删除在 nana-purge 队列里逐批进行。 */
+library.post("/trash/empty", async (c) => c.json(await startTrashPurge(c.env)));
+
+/** 回收站页面顶部显示：清空是否进行中、还剩多少张。 */
+library.get("/trash/status", async (c) => {
+	const row = await purgeCutoff(c.env);
+	if (!row) return c.json({ active: false, remaining: 0 });
+	return c.json({ active: true, remaining: await purgeRemaining(c.env, row.cutoff) });
 });
 
 // ---------------------------------------------------------------- 批量操作

@@ -660,6 +660,8 @@ export const zhCN = {
 		emptyMessage: "回收站里的所有照片都会被永久删除，此操作无法撤销。",
 		notice: "照片在回收站保留 30 天，到期自动永久删除。",
 		empty: "回收站是空的。",
+		purging: "等待永久删除",
+		emptying: (n: number) => `正在清空回收站，还剩 ${fmtNumber(n)} 项。`,
 	},
 	/** 主题（smart sets） */
 	topics: {

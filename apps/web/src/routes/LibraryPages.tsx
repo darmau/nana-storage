@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import { t } from "../i18n";
-import { batch, invalidateLibrary } from "../library/actions";
+import { batch, emptyTrash, invalidateLibrary } from "../library/actions";
 import { LibraryList } from "../library/LibraryList";
 import { armLibrarySync } from "../library/sync";
 import { FolderPicker } from "../library/Pickers";
@@ -19,6 +19,7 @@ import {
 	folderQuery,
 	folderUnfinishedQuery,
 	listQuery,
+	trashStatusQuery,
 } from "../library/queries";
 import { alertDialog, confirmDialog, promptDialog } from "../ui/confirm";
 import { type MenuItem, menuTriggerProps, openContextMenu, openMenuAt } from "../ui/ContextMenu";
@@ -888,19 +889,18 @@ export function ArchivePage() {
 export function TrashPage() {
 	useDocumentTitle(t.trash.title);
 	const qc = useQueryClient();
+	const status = useQuery(trashStatusQuery);
+	const active = status.data?.active ?? false;
+	const remaining = status.data?.remaining ?? 0;
 	const [busy, setBusy] = useState(false);
 	const empty = async () => {
 		if (!(await confirmDialog({ title: t.trash.emptyTitle, message: t.trash.emptyMessage, confirmLabel: t.actions.deleteForever, danger: true })))
 			return;
 		setBusy(true);
 		try {
-			// 每次最多删 1000 个，最多循环 500 次（50 万张）
-			for (let i = 0; i < 500; i++) {
-				const r = await api<{ remaining: number }>("/trash/empty", { method: "POST" });
-				if (r.remaining === 0) break;
-			}
+			// 非阻塞：服务端记下 cutoff、投递队列后立即返回，删除在云端逐批进行（退出/刷新页面不影响）。
+			await emptyTrash(qc);
 		} finally {
-			invalidateLibrary(qc);
 			setBusy(false);
 		}
 	};
@@ -908,15 +908,22 @@ export function TrashPage() {
 		<div className="space-y-5">
 			<div className="flex flex-wrap items-center gap-2 pt-1">
 				<h1 className="page-title flex-1">{t.trash.title}</h1>
-				<button className="btn btn-danger" disabled={busy} onClick={() => void empty()}>
+				<button className="btn btn-danger" disabled={busy || active} onClick={() => void empty()}>
 					<IconTrash size={18} />
 					{t.trash.emptyTrash}
 				</button>
 			</div>
-			<p className="flex items-start gap-2.5 rounded-2xl bg-notice px-4 py-3 text-sm">
-				<IconInfo size={18} className="mt-0.5 shrink-0 text-muted" />
-				{t.trash.notice}
-			</p>
+			{active ? (
+				<p className="flex items-start gap-2.5 rounded-2xl bg-notice px-4 py-3 text-sm">
+					<IconInfo size={18} className="mt-0.5 shrink-0 text-muted" />
+					{t.trash.emptying(remaining)}
+				</p>
+			) : (
+				<p className="flex items-start gap-2.5 rounded-2xl bg-notice px-4 py-3 text-sm">
+					<IconInfo size={18} className="mt-0.5 shrink-0 text-muted" />
+					{t.trash.notice}
+				</p>
+			)}
 			<LibraryList
 				source={{ key: ["trash"], path: "/trash/assets" }}
 				context={{ kind: "trash" }}

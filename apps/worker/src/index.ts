@@ -1,6 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { JOB_STALE_MS, MAX_MONTHLY_BUDGET_USD, MIN_MONTHLY_BUDGET_USD, PROCESSOR_POOL_SIZE, type JobMessage } from "@nana/shared";
+import { JOB_STALE_MS, MAX_MONTHLY_BUDGET_USD, MIN_MONTHLY_BUDGET_USD, PROCESSOR_POOL_SIZE, type JobMessage, type PurgeMessage } from "@nana/shared";
 import { authenticate } from "./auth";
 import { compose } from "./compose";
 import { compress } from "./compress";
@@ -14,6 +14,7 @@ import { cancelJobs, handleJobMessage, requeueAfterDevice, requeuePending, retry
 import "./process"; // 注册 process / rotate / compress 任务
 import { assetJobs, failedJobs, jobsOverview } from "./progress";
 import { purgeTrash } from "./purge";
+import { drainTrashPurge, PURGE_QUEUE } from "./trash-purge";
 import { extensionPreflight, forbidden, isSafeMutation, withExtensionCors, withSecurityHeaders } from "./security";
 import { library } from "./library";
 import { map } from "./map";
@@ -64,7 +65,8 @@ api.get("/me", (c) => c.json({ email: c.get("email") }));
 api.get("/sync", async (c) => {
 	const row = await c.env.DB.prepare(
 		`SELECT (SELECT v FROM data_version WHERE id = 1) AS v,
-		        EXISTS (SELECT 1 FROM jobs WHERE status IN ('pending','running')) AS busy`,
+		        EXISTS (SELECT 1 FROM jobs WHERE status IN ('pending','running'))
+		        OR EXISTS (SELECT 1 FROM trash_purge WHERE id = 1) AS busy`,
 	).first<{ v: number | null; busy: number }>();
 	return c.json({ v: row?.v ?? 0, busy: Boolean(row?.busy) });
 });
@@ -222,8 +224,25 @@ export default {
 	},
 
 	async queue(batch, env): Promise<void> {
+		// 清空回收站走独立的 nana-purge 队列（max_concurrency = 1，串行），不需要容器槽位。
+		if (batch.queue === PURGE_QUEUE) {
+			for (const msg of batch.messages) {
+				try {
+					await drainTrashPurge(env);
+					msg.ack();
+				} catch (e) {
+					console.error(JSON.stringify({ event: "trash_purge_failed", error: String(e).slice(0, 300) }));
+					msg.retry();
+				}
+			}
+			return;
+		}
 		const startedAt = Date.now();
 		for (const msg of batch.messages) {
+			if (!("jobId" in msg.body)) {
+				msg.ack();
+				continue;
+			}
 			const outcome = await handleJobMessage(msg.body, env, { startedAt });
 			if (outcome === "retry") msg.retry({ delaySeconds: 300 });
 			// 等不到容器槽位：过一会儿再来，不算任务的尝试次数（但算队列的 max_retries）。
@@ -244,7 +263,7 @@ export default {
 			ctx.waitUntil(settleAll("daily", [purgeTrash(env), cleanupStaleUploads(env)]));
 		}
 	},
-} satisfies ExportedHandler<Env, JobMessage>;
+} satisfies ExportedHandler<Env, JobMessage | PurgeMessage>;
 
 /** Cron 的几件事各自独立：等全部结束，出错的只记日志（下一次 Cron 照常再来）。 */
 async function settleAll(cron: string, tasks: Promise<unknown>[]): Promise<void> {

@@ -10,7 +10,7 @@ import { AssetRows } from "./AssetRows";
 import { type ListSource, listQuery, sampleConflict } from "./queries";
 import { AssetActionsProvider, type BarContext, SelectionBar } from "./SelectionBar";
 import { SelectionProvider } from "./selection";
-import { type TileMark, TileMarks } from "./Tile";
+import { type TileMark, TileMarks, Purging } from "./Tile";
 import { t } from "../i18n";
 import { GridSkeleton } from "../ui/Skeleton";
 
@@ -57,6 +57,18 @@ export function LibraryList({
 				if (item) map.set(item[0], { label, conflict: sampleConflict(label, score) });
 			});
 		return map;
+	}, [query.data]);
+	// 回收站：服务端返回的 purging（deleted_at <= cutoff 的条目）→ 待清空（置灰）的 id 集合
+	const purging = useMemo(() => {
+		const pages = query.data?.pages;
+		if (!pages?.some((p) => p.purging?.some(Boolean))) return null;
+		const set = new Set<string>();
+		for (const p of pages)
+			p.purging?.forEach((isPurging, i) => {
+				const item = p.items[i];
+				if (isPurging && item) set.add(item[0]);
+			});
+		return set;
 	}, [query.data]);
 	const search = useSearch({ strict: false }) as { a?: string };
 	const navigate = useNavigate();
@@ -111,16 +123,18 @@ export function LibraryList({
 					/>
 				) : (
 					<TileMarks.Provider value={marks}>
-						<AssetGrid
-							items={items}
-							months={query.data?.pages[0]?.months}
-							scrubber={context.kind === "trash" ? false : datedScrubber ? "dated" : "plain"}
-							groupByDay={groupByDay}
-							hasMore={!!query.hasNextPage}
-							loadingMore={query.isFetchingNextPage}
-							onLoadMore={loadMore}
-							onOpen={open}
-						/>
+						<Purging.Provider value={purging}>
+							<AssetGrid
+								items={items}
+								months={query.data?.pages[0]?.months}
+								scrubber={context.kind === "trash" ? false : datedScrubber ? "dated" : "plain"}
+								groupByDay={groupByDay}
+								hasMore={!!query.hasNextPage}
+								loadingMore={query.isFetchingNextPage}
+								onLoadMore={loadMore}
+								onOpen={open}
+							/>
+						</Purging.Provider>
 					</TileMarks.Provider>
 				)}
 				<SelectionBar />

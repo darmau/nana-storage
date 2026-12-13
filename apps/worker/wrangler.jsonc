@@ -90,6 +90,10 @@
 			{
 				"binding": "JOBS",
 				"queue": "nana-jobs"
+			},
+			{
+				"binding": "PURGE",
+				"queue": "nana-purge"
 			}
 		],
 		"consumers": [
@@ -101,6 +105,15 @@
 				"max_concurrency": 32,
 				"retry_delay": 60,
 				"dead_letter_queue": "nana-jobs-dlq"
+			},
+			{
+				"queue": "nana-purge",
+				"max_batch_size": 1,
+				"max_batch_timeout": 5,
+				"max_retries": 5,
+				"max_concurrency": 1,
+				"retry_delay": 30,
+				"dead_letter_queue": "nana-purge-dlq"
 			}
 		]
 	},

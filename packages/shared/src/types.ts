@@ -24,6 +24,11 @@ export interface JobMessage {
 	jobId: string;
 }
 
+/** 清空回收站队列的消息（独立的 nana-purge 队列，串行消费，每次删一批）。真实状态在 D1 的 trash_purge 表里。 */
+export interface PurgeMessage {
+	purge: true;
+}
+
 export type GuardMetric = "containerSeconds" | "jobs" | "uploadBytes";
 
 export interface GuardStatus {

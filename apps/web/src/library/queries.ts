@@ -17,6 +17,8 @@ export interface Page {
 	previews?: number[];
 	/** 整理 › 细节不足 / 原图压缩：和 items 一一对应的文件夹路径（从根下第一层到所在文件夹，根目录是空串） */
 	paths?: string[];
+	/** 回收站：和 items 一一对应，是否正在等待清空（置灰）。清空进行中时才有非空值。 */
+	purging?: boolean[];
 }
 /** 列表视图每行的信息：[原始文件名, 原件总字节数, 拍摄时间（UTC 毫秒）, 时区偏移, 上传时间]，与 worker 的 ItemDetail 一致 */
 export type ItemDetail = [string | null, number, number | null, number | null, number];
@@ -96,6 +98,12 @@ export const folderUnfinishedQuery = (id: string) => ({
 	queryFn: () => api<FolderUnfinished>(`/folders/${id}/unfinished`),
 });
 export const albumsQuery = { queryKey: ["albums"], queryFn: () => api<AlbumSummary[]>("/albums") };
+
+/** 回收站页面顶部：清空是否进行中、还剩多少张（只在回收站页用，随 invalidateLibrary 刷新，不轮询）。 */
+export const trashStatusQuery = {
+	queryKey: ["trash", "status"],
+	queryFn: () => api<{ active: boolean; remaining: number }>("/trash/status"),
+};
 
 /** cover 字段是 "id:rev" */
 export const coverUrl = (cover: string | null) => {

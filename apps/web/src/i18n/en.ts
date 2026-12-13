@@ -662,6 +662,8 @@ export const en: Messages = {
 		emptyMessage: "All photos in Trash will be permanently deleted. This can't be undone.",
 		notice: "Photos stay in Trash for 30 days, then are permanently deleted.",
 		empty: "Trash is empty.",
+		purging: "Pending deletion",
+		emptying: (n: number) => `Emptying trash… ${count(n, "item", "items")} remaining.`,
 	},
 	topics: {
 		title: "Topics",

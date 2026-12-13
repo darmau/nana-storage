@@ -18,7 +18,7 @@ export type BatchAction =
 
 /** 资料库里任何数据变了以后，刷新所有相关列表。 */
 export function invalidateLibrary(qc: QueryClient) {
-	for (const key of ["timeline", "list", "asset", "folders", "albums", "smart-sets", "duplicates", "compress", "people", "storage-summary", "stats", "stack"])
+	for (const key of ["timeline", "list", "asset", "folders", "albums", "smart-sets", "duplicates", "compress", "people", "storage-summary", "stats", "stack", "trash"])
 		void qc.invalidateQueries({ queryKey: [key] });
 }
 
@@ -33,6 +33,14 @@ export async function dismissStack(qc: QueryClient, stackId: string) {
 export async function batch(qc: QueryClient, ids: string[], action: BatchAction) {
 	const res = await api<{ changed: number }>("/assets/batch", { method: "POST", json: { ids, ...action } });
 	invalidateLibrary(qc);
+	return res;
+}
+
+/** 清空回收站：非阻塞，服务端记下 cutoff 后投递队列逐批删除，列表靠 sync 自动更新。返回还剩多少张待删。 */
+export async function emptyTrash(qc: QueryClient) {
+	const res = await api<{ active: boolean; remaining: number }>("/trash/empty", { method: "POST" });
+	invalidateLibrary(qc);
+	armLibrarySync();
 	return res;
 }
 

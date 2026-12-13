@@ -142,7 +142,10 @@ export function fullPreviewEdge(w: number | null | undefined, h: number | null |
 	return Math.max(PREVIEW_LONG_EDGE, Math.min(long, WEBP_MAX_EDGE, byPixels));
 }
 
-/** 每次 Cron 最多清理的回收站条目数。 */
+/**
+ * 每次 Cron 最多清理的回收站条目数；也是清空回收站队列里每条消息删除的条目数（apps/worker/src/trash-purge.ts）。
+ * 一条消息（一个串行队列消费者）删 1000 张，和旧的 /trash/empty 每次请求的处理量一致，能在单次调用里安全完成。
+ */
 export const PURGE_BATCH = 1000;
 export const TRASH_RETENTION_MS = 30 * 24 * 3600 * 1000;
 
