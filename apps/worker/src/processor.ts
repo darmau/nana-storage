@@ -117,8 +117,10 @@ export interface MetaOutput {
 	size: number;
 	crc32: number;
 }
+/** 非 HEVC 视频转 HEVC（lib.mjs 的 transcodeTask）：in 是输入视频的校验和，out 是输出 MP4 的校验和。 */
 export interface TranscodeOutput {
-	size: number;
+	in: { sha256: string; size: number; crc32: number };
+	out: { sha256: string; size: number; crc32: number };
 }
 /** 短视频转 Live Photo 的抽帧（lib.mjs 的 posterTask）：in 是输入视频的校验和，out 是抽出来的封面 JPEG。 */
 export interface PosterOutput {
@@ -360,7 +362,7 @@ export class Processor extends DurableObject<Env> {
 		return this.call("meta", inputKey, {}, IMAGE_JOB_TIMEOUT_MS, async (res) => res.json<MetaOutput>());
 	}
 
-	/** 转码成 H.264 预览，流式写入 R2。 */
+/** 非 HEVC 视频转 HEVC（替换原件）：容器返回 JSON + MP4，后半段直接流进 R2 的 outputKey，R2 按容器算的 sha256 校验。 */
 	async transcode(inputKey: string, outputKey: string, timeoutMs: number): Promise<Result<TranscodeOutput>> {
 		return this.call(
 			"transcode",
@@ -368,14 +370,19 @@ export class Processor extends DurableObject<Env> {
 			{ "x-timeout-ms": String(timeoutMs - 10_000) },
 			timeoutMs,
 			async (res) => {
-				const length = Number(res.headers.get("content-length"));
-				if (!res.body || !Number.isFinite(length) || length <= 0) throw new Error("transcode returned no body");
-				const fixed = new FixedLengthStream(length);
+				const total = Number(res.headers.get("content-length"));
+				const jsonLength = Number(res.headers.get("x-json-length"));
+				if (!res.body || !(total > jsonLength && jsonLength > 0)) throw new Error("transcode returned a malformed stream");
+				const { head, rest } = await splitStream(res.body, jsonLength);
+				const body = JSON.parse(new TextDecoder().decode(head)) as TranscodeOutput;
+				if (total - jsonLength !== body.out.size) throw new Error("transcode returned a wrong length");
+				const fixed = new FixedLengthStream(body.out.size);
 				const [, written] = await Promise.all([
-					res.body.pipeTo(fixed.writable),
-					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: "video/mp4" } }),
+					rest.pipeTo(fixed.writable),
+					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: "video/mp4" }, sha256: body.out.sha256 }),
 				]);
-				return { size: written.size };
+				if (written.size !== body.out.size) throw new Error("transcode output size mismatch");
+				return body;
 			},
 		);
 	}

@@ -108,13 +108,17 @@ const live = await scenario("Live Photo（同一组上传）", "live", [
 	{ role: "original", name: "IMG_0003.JPG", data: read("photo.jpg", salt + "live") },
 	{ role: "live_video", name: "IMG_0003.MOV", data: read("video.mov", salt) },
 ], { kind: "live", duration_ms: 3000, content_identifier: "TEST-CID-1234" });
-// Live Photo 的动态部分不转码（浏览器不能解码 HEVC 时只显示静态照片），见 CLAUDE.md
-if (live?.files) check(!live.files.some((f) => f.role === "video_preview"), "no H.264 video_preview (Live Photo motion is not transcoded)");
+// Live Photo 的动态部分不转码；普通视频也不再生成 H.264 预览——只存 / 只播 HEVC 原件
+if (live?.files) check(!live.files.some((f) => f.role === "video_preview"), "no video_preview (only HEVC originals)");
 
 const vid = await scenario("视频", "video", [{ role: "original", name: "clip.mov", data: read("video.mov", salt + "v") }], {
 	kind: "video", duration_ms: 3000,
 });
-if (vid?.files) check(vid.files.some((f) => f.role === "video_preview"), "has H.264 video_preview");
+// video.mov 已经是 HEVC，不转码，原件保持原样
+if (vid?.files) check(
+	vid.files.some((f) => f.role === "original" && f.mime === "video/quicktime") && !vid.files.some((f) => f.role === "video_preview"),
+	"HEVC original kept, no transcoded preview",
+);
 
 console.log("\n去重");
 const dup = await upload("photo", [{ role: "original", name: "again.jpg", data: jpg }]);
@@ -129,7 +133,7 @@ check(mismatch.status === 415, "video uploaded as photo rejected", `${mismatch.s
 
 console.log("\nRange 请求");
 if (vid?.id) {
-	const r = await fetch(`${BASE}/api/a/${vid.id}/video_preview`, { headers: { Range: "bytes=0-99" } });
+	const r = await fetch(`${BASE}/api/a/${vid.id}/original`, { headers: { Range: "bytes=0-99" } });
 	check(r.status === 206 && (await r.arrayBuffer()).byteLength === 100, "206 partial content", r.headers.get("content-range"));
 }
 

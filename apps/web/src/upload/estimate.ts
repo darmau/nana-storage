@@ -10,7 +10,7 @@ import { containerCost, MAX_TRANSCODE_BYTES } from "@nana/shared";
 const MIN_HISTORY_JOBS = 50;
 /** 默认值：一张照片（缩略图、预览、指纹、人脸）的容器秒数。 */
 const PHOTO_SECONDS = 8;
-/** 默认值：视频按大小粗算（读元数据 + 转码 H.264），超过 MAX_TRANSCODE_BYTES 的不转码。 */
+/** 默认值：视频按大小粗算（读元数据 + 非 HEVC 视频转 HEVC），超过 MAX_TRANSCODE_BYTES 的不转（保留原件）。已经是 HEVC 的其实只花 derive，这里按最坏情况算。 */
 const VIDEO_BASE_SECONDS = 15;
 const VIDEO_SECONDS_PER_MB = 1.5;
 /** 加起来超过这么多钱，或者会超过月度上限时，建议用设备端处理。 */

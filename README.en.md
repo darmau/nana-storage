@@ -38,7 +38,7 @@ Browser ──> Cloudflare Access (one-time PIN by email, one allowed address)
            └─ Cron       hourly index catch-up etc., daily trash cleanup
 ```
 
-There is a single Worker. Each upload goes into a queue. A container then reads the metadata, generates the thumbnail and preview, and transcodes ordinary videos to H.264 (the motion part of a Live Photo is not transcoded). The results are written back to R2 and D1.
+There is a single Worker. Each upload goes into a queue. A container then reads the metadata, generates the thumbnail and preview, and converts non-HEVC videos to HEVC (replacing the original; the motion part of a Live Photo is not transcoded). The results are written back to R2 and D1.
 
 ## Two design principles
 
@@ -119,7 +119,7 @@ Browser tests drive your local Chrome in headless mode and save screenshots to t
 ## Known limitations
 
 - Safari on iPhone can only upload still images. For a complete Live Photo, export the unmodified original from Photos on a Mac and upload that.
-- Videos longer than 5 minutes or larger than 2 GB are not transcoded; only the original is kept (Safari and macOS play it directly).
+- Only HEVC (H.265) video is stored; non-HEVC uploads are converted to HEVC. A non-HEVC video longer than 5 minutes or larger than 2 GB can't be converted in the cloud and is kept as-is.
 - The motion part of a Live Photo is not transcoded, so browsers that can't decode HEVC (such as Firefox) show only the still photo.
 - Videos can't be rotated yet.
 - The RAW pipeline hasn't been tested with real camera files yet.

@@ -26,9 +26,19 @@ for spec in photo.jpg:image:0 photo.jpg:image:90 photo.heic:image:0 video.mov:vi
 	curl -sf -H "x-kind: $k" -H "x-rotation: $r" --data-binary @test/fixtures/$f localhost:18080/tasks/derive -o "$OUT/d.json" || { echo "  FAILED"; curl -s -H "x-kind: $k" --data-binary @test/fixtures/$f localhost:18080/tasks/derive | head -c 600; echo; continue; }
 	summ "$OUT/d.json"
 done
-echo "transcode video.mov"
-curl -sf -H "x-timeout-ms: 120000" --data-binary @test/fixtures/video.mov localhost:18080/tasks/transcode -o "$OUT/out.mp4" -w "  %{http_code} %{content_type} %{size_download}B\n"
-docker exec nana-proc-test sh -c 'true' && docker cp "$OUT/out.mp4" nana-proc-test:/tmp/out.mp4 && docker exec nana-proc-test ffprobe -v error -show_entries stream=codec_name,width,height,pix_fmt -of csv=p=0 /tmp/out.mp4 | sed 's/^/  /'
+echo "transcode video.mov -> HEVC"
+curl -sf -D "$OUT/th.txt" -H "x-timeout-ms: 120000" --data-binary @test/fixtures/video.mov localhost:18080/tasks/transcode -o "$OUT/transcode.bin"
+python3 - "$OUT" <<'PY'
+import sys, json
+out = sys.argv[1]
+hdr = open(f"{out}/th.txt").read()
+jl = int([l for l in hdr.splitlines() if l.lower().startswith("x-json-length:")][0].split(":", 1)[1].strip())
+data = open(f"{out}/transcode.bin", "rb").read()
+body = json.loads(data[:jl].decode())
+open(f"{out}/out.mp4", "wb").write(data[jl:])
+print("  in", body["in"]["sha256"][:12], body["in"]["size"], "out", body["out"]["sha256"][:12], body["out"]["size"], "crc32", body["out"]["crc32"])
+PY
+docker cp "$OUT/out.mp4" nana-proc-test:/tmp/out.mp4 && docker exec nana-proc-test ffprobe -v error -show_entries stream=codec_name,width,height,pix_fmt -of csv=p=0 /tmp/out.mp4 | sed 's/^/  /'
 echo "unknown task -> $(curl -s -o /dev/null -w %{http_code} -X POST localhost:18080/tasks/__proto__)"
 echo "bad input   -> $(printf 'not an image' | curl -s -o /dev/null -w %{http_code} -H 'x-kind: image' --data-binary @- localhost:18080/tasks/derive)"
 

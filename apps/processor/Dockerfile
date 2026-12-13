@@ -88,8 +88,9 @@ RUN set -e; \
 # 和仓库里一样的目录关系：/srv/device/*.mjs 用 ../processor/lib.mjs 引用处理代码（解析到 /app/lib.mjs 和 /app/node_modules）
 RUN mkdir -p /srv/device && ln -s /app /srv/processor
 COPY --from=device-src *.mjs package.json /srv/device/
-# 和仓库里一样的相对路径：/srv/device/upload.mjs 用 ../../packages/shared/src/group.ts（Node 直接加载 .ts，不需要构建）
-COPY --from=shared-src group.ts /packages/shared/src/group.ts
+# 和仓库里一样的相对路径：/srv/device/upload.mjs 用 ../../packages/shared/src/group.ts（Node 直接加载 .ts，不需要构建）；
+# runner.mjs 同样直接加载 video.ts（判断视频是否 HEVC）。
+COPY --from=shared-src group.ts video.ts /packages/shared/src/
 COPY --from=device-src public /srv/device/public
 WORKDIR /srv/device
 # 设置和 cloudflared 的登录凭据放在 volume 里（compose.yaml），用非 root 用户运行

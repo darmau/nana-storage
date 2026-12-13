@@ -93,7 +93,8 @@ export const UPLOAD_ACTIVE_MS = 2 * 60 * 1000;
 export const IMAGE_JOB_TIMEOUT_MS = 60_000;
 
 /**
- * 超过这些就不转码，只保留原件（Safari/Mac 可以直接播放 HEVC 原件）。
+ * 非 HEVC 视频转成 HEVC（替换原件，见 src/process.ts 的 transcodeToHevc）：
+ * 超过这些就不在容器里转，任务直接失败（只存 HEVC 的前提下不能留下非 HEVC 原件）。
  * 队列消费者单次最多运行 15 分钟，1 vCPU 转码长视频必然超时，超时还会白白重试，所以限制得比较紧。
  */
 export const MAX_TRANSCODE_BYTES = 2 * 1024 ** 3;

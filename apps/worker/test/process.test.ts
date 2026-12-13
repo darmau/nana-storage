@@ -35,7 +35,10 @@ const fakeProcessor = () =>
 		meta: async (key: string) => ok({ meta: fake.metaByKey.get(key) ?? {}, sha256: fake.shaByKey.get(key)!, size: 100, crc32: 678 }),
 		transcode: async (inputKey: string, outputKey: string) => {
 			fake.transcodes.push({ inputKey, outputKey });
-			return ok({ size: 50 });
+			return ok({
+				in: { sha256: fake.shaByKey.get(inputKey)!, size: 100, crc32: 12345 },
+				out: { sha256: "a".repeat(64), size: 50, crc32: 456 },
+			});
 		},
 	}) as unknown as ProcessorLike;
 
@@ -71,7 +74,8 @@ const roles = async (id: string) =>
 		.results.map((r) => r.role);
 
 const PHOTO_META = { MIMEType: "image/heic", DateTimeOriginal: "2024:05:01 12:34:56", OffsetTimeOriginal: "+08:00", ContentIdentifier: "CID-9" };
-const VIDEO_META = { MIMEType: "video/quicktime", CreationDate: "2024:05:01 12:34:56+08:00", Duration: 2.5, ContentIdentifier: "CID-9" };
+const VIDEO_META = { MIMEType: "video/quicktime", CompressorID: "avc1", CreationDate: "2024:05:01 12:34:56+08:00", Duration: 2.5, ContentIdentifier: "CID-9" };
+const HEVC_META = { MIMEType: "video/quicktime", CompressorID: "hvc1", CreationDate: "2024:05:01 12:34:56+08:00", Duration: 2.5, ContentIdentifier: null };
 
 describe("process job", () => {
 	const realHandler = handlers.process;
@@ -110,7 +114,7 @@ describe("process job", () => {
 		expect((await asset(photo.assetId))!.kind).toBe("live");
 		expect(await roles(photo.assetId)).toEqual(["live_video", "original", "preview", "thumb"]);
 		// 只有视频单独处理时转过一次（当时还是普通视频），合并后不再转码
-		expect(fake.transcodes).toEqual([{ inputKey: video.key, outputKey: `d/${video.assetId}/video_preview-0.mp4` }]);
+		expect(fake.transcodes).toEqual([{ inputKey: video.key, outputKey: `o/${video.assetId}/h-${video.jobId}-1.mp4` }]);
 	});
 
 	it("does not transcode the video part of a paired Live Photo", async () => {
@@ -130,11 +134,22 @@ describe("process job", () => {
 		expect(fake.transcodes).toHaveLength(0);
 	});
 
-	it("transcodes ordinary videos", async () => {
+	it("transcodes ordinary (non-HEVC) videos to HEVC, replacing the original", async () => {
 		const video = await seedAsset("video", { ...VIDEO_META, ContentIdentifier: null });
 		await handleJobMessage({ jobId: video.jobId }, env);
-		expect(await roles(video.assetId)).toContain("video_preview");
-		expect(fake.transcodes).toEqual([{ inputKey: video.key, outputKey: `d/${video.assetId}/video_preview-0.mp4` }]);
+		expect(await roles(video.assetId)).toEqual(["original", "preview", "thumb"]);
+		expect(fake.transcodes).toEqual([{ inputKey: video.key, outputKey: `o/${video.assetId}/h-${video.jobId}-1.mp4` }]);
+		const f = await env.DB.prepare("SELECT mime, size, sha256 FROM asset_files WHERE asset_id = ? AND role = 'original'")
+			.bind(video.assetId)
+			.first<{ mime: string; size: number; sha256: string }>();
+		expect(f).toMatchObject({ mime: "video/mp4", size: 50, sha256: "a".repeat(64) });
+	});
+
+	it("keeps already-HEVC videos as-is (no transcode)", async () => {
+		const video = await seedAsset("video", HEVC_META);
+		await handleJobMessage({ jobId: video.jobId }, env);
+		expect(fake.transcodes).toHaveLength(0);
+		expect(await roles(video.assetId)).toEqual(["original", "preview", "thumb"]);
 	});
 
 	it("does not merge photos with different identifiers", async () => {
@@ -158,11 +173,12 @@ describe("process job", () => {
 		expect((await asset(bad.assetId))!.status).toBe("failed");
 	});
 
-	it("skips transcoding videos longer than the limit", async () => {
+	it("keeps the original when a non-HEVC video is too long to convert", async () => {
 		const long = await seedAsset("video", { ...VIDEO_META, ContentIdentifier: null, Duration: 3600 });
 		await handleJobMessage({ jobId: long.jobId }, env);
 		expect((await asset(long.assetId))!.status).toBe("ready");
 		expect(fake.transcodes).toHaveLength(0);
+		expect(await roles(long.assetId)).toEqual(["original", "preview", "thumb"]);
 	});
 
 	describe("bursts", () => {

@@ -4,6 +4,7 @@ import {
 	PREVIEW_LONG_EDGE,
 	TRAIT,
 	cropOf,
+	isHevcVideo,
 	transcodeTimeoutMs,
 	type JobKind,
 } from "@nana/shared";
@@ -21,12 +22,13 @@ import { maybeStack } from "./stacks";
 import { ulid } from "./ulid";
 
 /**
- * process 任务：读元数据、生成缩略图/预览、（普通视频）转码、Live Photo 配对。
+ * process 任务：读元数据、生成缩略图/预览、非 HEVC 视频转成 HEVC、Live Photo 配对。
  *
  * 成本相关：
- *  - 每个任务最多调用容器：1 次 derive + 每个附件 1 次 meta + 最多 1 次 transcode（只有普通视频）。
+ *  - 每个任务最多调用容器：1 次 derive + 每个附件 1 次 meta + 非 HEVC 普通视频 1 次 transcode。
  *    指纹（相同 / 相似照片）和人脸（人物）在 derive 里一起算出来，不额外调用容器。
- *  - 转码失败不会让任务失败（不触发重试），只是没有 H.264 预览，播放时退回原件。
+ *  - 只存 HEVC：非 HEVC 视频转成 HEVC 后替换原件、删掉旧原件；已经是 HEVC 的不转。
+ *    转码失败会让任务重试（原件始终不丢）；超过上限或时间不够的不转、保留原件。Live Photo 的动态部分不转。
  *  - 本任务不创建任何新任务。
  */
 
@@ -233,11 +235,10 @@ export async function processAsset(
 	const cid = parsed.contentIdentifier ?? videoParsed?.contentIdentifier ?? null;
 	const merged = cid && asset.kind !== "live" ? await mergeLivePhoto(env, asset, cid) : false;
 
-	// 只给普通视频转码。Live Photo 的动态部分只有几秒，不转：浏览器不能解码 HEVC 时只显示静态照片。
-	// 已经并入 Live Photo 的视频条目也不转。
+	// 非 HEVC 的普通视频转成 HEVC 并替换原件（只存 HEVC）。Live Photo 的动态部分不转；已经并入 Live Photo 的视频条目也不转。
 	if (asset.kind === "video" && !merged) {
 		const duration = parsed.durationMs ?? (await durationOf(env, asset.id));
-		seconds += await transcodeIfAllowed(env, proc, asset.id, rev, primary, duration, job.deadline);
+		seconds += await transcodeToHevc(env, proc, job, asset.id, primary, d.meta, duration, job.deadline);
 	}
 	return { containerSeconds: seconds };
 }
@@ -247,15 +248,25 @@ async function durationOf(env: Env, assetId: string) {
 	return row?.duration_ms ?? null;
 }
 
-async function transcodeIfAllowed(
+/** 转成 HEVC 后替换原件的 key：每次尝试一个新 key（和 compress / compose 一样）。视频原件走 o/ 前缀（见 keys.ts）。 */
+export const hevcKey = (job: Pick<RunningJob, "id" | "asset_id" | "attempts">) => `o/${job.asset_id}/h-${job.id}-${job.attempts}.mp4`;
+
+/**
+ * 非 HEVC 的普通视频转成 HEVC，替换原件（只存 HEVC）：新文件写到一个新 key，一条 UPDATE 把原件那一行换成新文件
+ * （条件是这一行还是任务开始时读到的那个文件），然后删掉旧对象。已经是 HEVC 的（isHevcVideo）不转。
+ * 超过时长 / 大小上限、或剩下的时间不够时不转、保留原件（转不动就别丢文件）；转码本身失败才让任务重试。
+ */
+async function transcodeToHevc(
 	env: Env,
 	proc: ProcessorLike,
+	job: RunningJob,
 	assetId: string,
-	rev: number,
 	video: FileRow,
+	meta: Meta,
 	durationMs: number | null,
 	deadline: number,
 ): Promise<number> {
+	if (isHevcVideo(meta)) return 0;
 	if (durationMs === null || durationMs > MAX_TRANSCODE_DURATION_MS || video.size > MAX_TRANSCODE_BYTES) {
 		console.log(JSON.stringify({ event: "transcode_skipped", assetId, durationMs, size: video.size }));
 		return 0;
@@ -266,23 +277,38 @@ async function transcodeIfAllowed(
 		console.warn(JSON.stringify({ event: "transcode_skipped_deadline", assetId, durationMs, timeoutMs }));
 		return 0;
 	}
-	const key = derivedKey(assetId, "video_preview", rev, "mp4");
+	const key = hevcKey(job);
 	const t = await proc.transcode(video.r2_key, key, timeoutMs);
-	if (!t.ok || !t.value) {
-		console.warn(JSON.stringify({ event: "transcode_failed", assetId, error: t.error }));
-		return t.containerSeconds;
+	const seconds = t.containerSeconds;
+	const fail = async (message: string, permanent = false): Promise<never> => {
+		await env.PHOTOS.delete(key).catch(() => {});
+		throw new JobError(message, seconds, permanent);
+	};
+	if (!t.ok || !t.value) return fail(`transcode: ${t.error}`);
+	const { in: input, out } = t.value;
+	if (input.sha256 !== video.sha256 || input.size !== video.size) return fail("transcode integrity check failed (sha256/size mismatch)", true);
+
+	const originalName = video.original_name ? `${video.original_name.replace(/\.[^.]*$/, "")}.mp4` : null;
+	let swapped: { id: string } | null;
+	try {
+		swapped = await env.DB.prepare(
+			`UPDATE asset_files SET r2_key = ?, size = ?, sha256 = ?, crc32 = ?, mime = 'video/mp4', original_name = ?,
+				source_sha256 = COALESCE(source_sha256, sha256), source_size = COALESCE(source_size, size)
+			 WHERE id = ? AND r2_key = ? AND sha256 = ? RETURNING id`,
+		)
+			.bind(key, out.size, out.sha256, out.crc32, originalName, video.id, video.r2_key, video.sha256)
+			.first<{ id: string }>();
+	} catch (e) {
+		return fail(`transcode: ${String(e).slice(0, 300)}`, true);
 	}
-	await env.DB.batch([
-		env.DB.prepare("DELETE FROM asset_files WHERE asset_id = ? AND role = 'video_preview' AND r2_key != ?").bind(
-			assetId,
-			key,
-		),
-		env.DB.prepare(
-			`INSERT OR REPLACE INTO asset_files (id, asset_id, role, r2_key, mime, size, created_at)
-			 VALUES (?, ?, 'video_preview', ?, 'video/mp4', ?, ?)`,
-		).bind(ulid(), assetId, key, t.value.size, Date.now()),
-	]);
-	return t.containerSeconds;
+	if (!swapped) {
+		// 期间原件被换过（只有这里会换视频原件，正常不会发生）：这次的结果作废
+		await env.PHOTOS.delete(key).catch(() => {});
+		return seconds;
+	}
+	await env.PHOTOS.delete(video.r2_key).catch(() => {});
+	console.log(JSON.stringify({ event: "video_hevc", assetId, before: video.size, after: out.size }));
+	return seconds;
 }
 
 /** 推断出来的连拍组 ID 的前缀（Apple 的 BurstUUID 不带前缀）。 */

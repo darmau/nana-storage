@@ -23,7 +23,7 @@ Browser ──> Cloudflare Access (email one-time PIN, one email only)
 
 1. **Upload**: the browser computes each file's SHA-256 locally (exact duplicates are skipped) and uploads it to R2 in 20 MB parts. The first part is checked by its file header; unknown formats are rejected.
 2. **Queue**: once every file is in, the item becomes "pending" and a job is queued. The `jobs` table in D1 is the single source of truth; each job is tried at most 3 times.
-3. **Process**: a queue consumer takes a container slot from UsageGuard (4 at a time by default) and the Processor hands the original to the container. In one pass it reads metadata, generates a thumbnail and a 3840 px preview (WebP, color profile kept), computes fingerprints (perceptual hash + CLIP vector) and detects faces. Regular videos are also transcoded to H.264.
+3. **Process**: a queue consumer takes a container slot from UsageGuard (4 at a time by default) and the Processor hands the original to the container. In one pass it reads metadata, generates a thumbnail and a 3840 px preview (WebP, color profile kept), computes fingerprints (perceptual hash + CLIP vector) and detects faces. Non-HEVC videos are also converted to HEVC (replacing the original).
 4. **Write back**: results go to R2 and D1, vectors to Vectorize. The container stops after 30 seconds idle.
 5. **Browse**: every byte leaves through the Worker after the identity check, with `Cache-Control: private` only — never the CDN.
 

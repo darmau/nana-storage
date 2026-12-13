@@ -1,29 +1,18 @@
 import { type CropBox, FULL_PREVIEW_MAX_PIXELS, PREVIEW_LONG_EDGE, cropOf, croppedSize, fullPreviewEdge, rotateBox } from "@nana/shared";
 import type { AssetDetail } from "./types";
 
-/** 浏览器能否直接解码 HEVC（Safari、带硬件解码的 Chrome/Edge）。 */
-export const canPlayHevc = (() => {
-	if (typeof document === "undefined") return false;
-	const v = document.createElement("video");
-	return v.canPlayType('video/mp4; codecs="hvc1"') !== "" || v.canPlayType('video/quicktime; codecs="hvc1"') !== "";
-})();
-
 const fileUrl = (id: string, role: string, rev?: number) => `/api/a/${id}/${role}${rev !== undefined ? `?v=${rev}` : ""}`;
 
 /**
- * 视频播放候选地址，按优先级排列；前一个播放出错就换下一个。
- * 能解码 HEVC 的浏览器直接播原件（画质最好），否则用 H.264 预览。
+ * 视频播放候选地址：只播原件（见 apps/worker/src/process.ts）。
+ * 原件通常是 HEVC；超长 / 超大转不动的非 HEVC 视频保留原件（多为 H.264），浏览器能解就播。
+ * 解不了（比如 Firefox 播 HEVC）由 <video> 的 onError 落到“不支持”。Live Photo 的动态部分（live_video）同理。
  */
 export function videoSources(a: AssetDetail): string[] {
 	const role = a.kind === "live" ? "live_video" : "original";
 	const original = a.files.find((f) => f.role === role);
-	const preview = a.files.find((f) => f.role === "video_preview");
-	const originalPlayable = original && /^video\/(mp4|quicktime)$/.test(original.mime);
-	const out: string[] = [];
-	if (original && originalPlayable && canPlayHevc) out.push(fileUrl(a.id, role));
-	if (preview) out.push(fileUrl(a.id, "video_preview", a.derived_rev));
-	if (original && !out.includes(fileUrl(a.id, role))) out.push(fileUrl(a.id, role));
-	return out;
+	const playable = original && /^video\/(mp4|quicktime)$/.test(original.mime);
+	return playable ? [fileUrl(a.id, role)] : [];
 }
 
 export const downloadUrl = (id: string, role: string) => `/api/a/${id}/${role}?download=1`;

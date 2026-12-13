@@ -20,10 +20,10 @@ import {
 	type JobKind,
 } from "@nana/shared";
 import { compressedKey, compressedMime, compressible } from "./compress";
-import { DERIVED_FILES, derivedKey } from "./derived";
+import { DERIVED_FILES } from "./derived";
 import { guardStub } from "./guard";
 import { CLAIMABLE_SQL, DEVICE_KINDS, requeueAfterDevice, settleJob, type JobRow } from "./jobs";
-import { deriveTargets, previewEdgeOf, processorHandlers, type ProcessorLike } from "./process";
+import { deriveTargets, hevcKey, previewEdgeOf, processorHandlers, type ProcessorLike } from "./process";
 import type { DeriveInput } from "./processor";
 
 /**
@@ -58,7 +58,7 @@ const SINGLE_PUT_MAX = 4 * UPLOAD_PART_BYTES;
  * 设备能上传的文件：派生文件，加上原图压缩的结果 compressed（一个新的 oa/ 或 o/ key，见 compress.ts 的 compressedKey；
  * 只有 compress 任务的 handler 核对过之后才会换上去，没换上就删掉）。
  */
-const OUTPUT_FILES = { ...DERIVED_FILES, compressed: { ext: "jpg", mime: "image/jpeg" } } as const;
+const OUTPUT_FILES = { ...DERIVED_FILES, compressed: { ext: "jpg", mime: "image/jpeg" }, hevc: { ext: "mp4", mime: "video/mp4" } } as const;
 type OutputName = keyof typeof OUTPUT_FILES;
 type DeriveMode = "full" | "skip";
 
@@ -99,8 +99,8 @@ export interface DevicePlan {
 	} | null;
 	/** 只读元数据和校验和的附件 */
 	meta: string[];
-	/** 普通视频：设备按自己读到的时长决定是否转码（不超过 maxDurationMs） */
-	transcode: { fileId: string; maxDurationMs: number } | null;
+	/** 普通视频：设备按自己读到的编码 / 时长决定是否转成 HEVC（不超过 maxDurationMs / maxBytes） */
+	transcode: { fileId: string; maxDurationMs: number; maxBytes: number } | null;
 	/** 原图压缩：参数和容器路径一样（shared 的 COMPRESS_*），压缩了就上传到 outputs.compressed。outputMime 用于上传时的 Content-Type。 */
 	compress: { fileId: string; quality: number; minSaving: number; maxBytes: number; maxDiff: number; maxPixels: number; outputMime: "image/jpeg" | "image/webp" } | null;
 	/** 要上传的派生文件：名字 → R2 key */
@@ -165,7 +165,6 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 	plan.info = { name: primary.original_name, assetKind: asset.kind };
 	const imageKind = primary.role === "raw" ? "raw" : "image";
 	const anyKind = asset.kind === "video" ? "video" : imageKind;
-	const rev = asset.derived_rev;
 	const derive = (kind: DeriveInput["kind"], mode: DeriveMode) => {
 		const t = deriveTargets(asset);
 		plan.derive = { fileId: primary.id, kind, rotation: asset.rotation, previewEdge: previewEdgeOf(asset), mode, crop: t.crop, mask: t.mask };
@@ -177,9 +176,9 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 	if (job.kind === "process") {
 		derive(anyKind, "full");
 		plan.meta = files.filter((f) => f.id !== primary.id).map((f) => f.id);
-		if (asset.kind === "video" && primary.size <= MAX_TRANSCODE_BYTES) {
-			plan.transcode = { fileId: primary.id, maxDurationMs: MAX_TRANSCODE_DURATION_MS };
-			plan.outputs.video_preview = derivedKey(asset.id, "video_preview", rev, DERIVED_FILES.video_preview.ext);
+		if (asset.kind === "video") {
+			plan.transcode = { fileId: primary.id, maxDurationMs: MAX_TRANSCODE_DURATION_MS, maxBytes: MAX_TRANSCODE_BYTES };
+			plan.outputs.hevc = hevcKey(job);
 		}
 	} else if (job.kind === "rotate") {
 		if (asset.kind !== "video") derive(imageKind, "skip");
@@ -270,11 +269,16 @@ const CompressResult = z.object({
 		})
 		.nullable(),
 });
+/** 设备把非 HEVC 视频转成 HEVC 的结果：in 是输入视频的校验和，out 是输出（已上传到 outputs.hevc）的校验和。 */
+const TranscodeResult = z.object({
+	in: z.object({ sha256: Sha, size: z.number().int().nonnegative(), crc32: z.number().int().nonnegative() }),
+	out: z.object({ sha256: Sha, size: z.number().int().positive(), crc32: z.number().int().nonnegative() }),
+});
 export const DeviceResults = z.object({
 	derive: DeriveResult.nullable().default(null),
 	meta: z.record(z.string().max(64), MetaResult).default({}),
-	/** 设备转码了：输出已经上传到 outputs.video_preview */
-	transcoded: z.boolean().default(false),
+	/** 设备转成 HEVC：输出已经上传到 outputs.hevc；没有转（已经是 HEVC / 超上限）时为 null */
+	transcode: TranscodeResult.nullable().default(null),
 	/** 原图压缩的结果；压缩了（out 不为 null）时文件已经上传到 outputs.compressed */
 	compress: CompressResult.nullable().default(null),
 });
@@ -354,12 +358,21 @@ export function precomputedProcessor(env: Env, plan: DevicePlan, results: Device
 		},
 		async transcode(inputKey: string, outputKey: string) {
 			const t = plan.transcode;
-			if (!t || keys.get(t.fileId) !== inputKey || plan.outputs.video_preview !== outputKey) return fail("transcode unexpected call");
-			if (!results.transcoded) return fail("not transcoded on device");
-			const head = await env.PHOTOS.head(outputKey);
-			if (!head) return fail("transcode output was not uploaded");
+			if (!t || keys.get(t.fileId) !== inputKey || plan.outputs.hevc !== outputKey) return fail("transcode unexpected call");
+			const r = results.transcode;
+			if (!r) return fail("not transcoded on device");
+			// 设备说的字节确实在 R2 上：大小和 sha256 都对（Worker 自己算）
+			const object = await env.PHOTOS.get(outputKey);
+			if (!object || object.size !== r.out.size) {
+				await object?.body.cancel();
+				return fail("transcode output was not uploaded");
+			}
+			const digest = new crypto.DigestStream("SHA-256");
+			await object.body.pipeTo(digest);
+			const sha256 = [...new Uint8Array(await digest.digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+			if (sha256 !== r.out.sha256) return fail("transcode output checksum mismatch");
 			state.transcodeUsed = true;
-			return done({ size: head.size });
+			return done(r);
 		},
 	};
 	return { processor: processor as unknown as ProcessorLike, state };
@@ -607,11 +620,11 @@ export async function completeDeviceJob(env: Env, job: JobRow, results: DeviceRe
 	} catch (e) {
 		error = e;
 	}
-	// 设备转码了但 handler 没用上（比如并进了 Live Photo，或者处理失败）：没有记录引用它就删掉
-	const mp4 = plan.outputs.video_preview;
-	if (mp4 && results.transcoded && !state.transcodeUsed) {
-		const used = await env.DB.prepare("SELECT 1 FROM asset_files WHERE r2_key = ?").bind(mp4).first();
-		if (!used) await env.PHOTOS.delete(mp4);
+	// 设备转成 HEVC 了但 handler 没用上（比如并进了 Live Photo，或者处理失败）：没有记录引用它就删掉
+	const hevc = plan.outputs.hevc;
+	if (hevc && results.transcode && !state.transcodeUsed) {
+		const used = await env.DB.prepare("SELECT 1 FROM asset_files WHERE r2_key = ?").bind(hevc).first();
+		if (!used) await env.PHOTOS.delete(hevc);
 	}
 	// 压缩的结果同理：handler 没换上去（条目已经不能压缩、核对失败）就删掉
 	const compressed = plan.outputs.compressed;

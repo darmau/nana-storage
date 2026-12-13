@@ -23,7 +23,8 @@ import { frost, frostSize, netpbm, parseMask, rasterizeMask } from "./mask.mjs";
  *                       x-mask：打码的笔画（mask.mjs），缩略图和预览上盖住的地方变成毛玻璃；指纹和人脸照样按没打码的图算。
  *                       响应里的 mask 原样带回实际用过的笔画，Worker 据此确认（旧版容器不认这个头，不能悄悄生成没打码的预览）。
  *                       faces：{ model, faces: [{ x, y, w, h, px, score, sharpness, embedding }], sprite }，见 faces.mjs。视频不算。
- *   /tasks/transcode  → video/mp4（带 Content-Length）
+ *   /tasks/transcode  → 非 HEVC 视频转 HEVC（transcodeTask）：JSON 加紧跟着的 MP4（x-json-length，同 compress）。
+ *                       x-timeout-ms：ffmpeg 的硬超时。响应 in 是输入视频的校验和（完整性校验），out 是输出的 sha256 / 大小 / CRC32。
  *   /tasks/poster     → 从视频抽一帧做 Live Photo 封面（posterTask）：JSON 加紧跟着的 JPEG（x-json-length，同 compress）。
  *                       x-at-ms：帧的时间（毫秒）。响应 in 是输入视频的校验和（完整性校验），out 是抽出来的 JPEG。
  *   /tasks/compress   → 原图压缩（compressTask）：JSON 加紧跟着的压缩后的 JPEG / WebP（x-json-length，同 derive 的 stream）。
@@ -620,23 +621,35 @@ export async function deriveTask(
 	return { body: { ...base, width, height, fp, faces: found, mask: strokes ? mask : null }, thumbPath, previewPath, basePath };
 }
 
-/** 转码成 H.264 预览（长边最多 1920，保持方向；H.264 + AAC，faststart 便于边下边播），返回输出文件路径。 */
+/**
+ * 非 HEVC 视频转成 HEVC（替换原件，见 apps/worker/src/process.ts）：保持分辨率、H.265（hvc1）+ AAC，
+ * faststart 便于边下边播。返回 { body, outPath }：body.in 是输入视频的校验和（Worker 做完整性校验），
+ * body.out 是输出的 sha256 / 大小 / CRC32。ffmpeg 默认 autorotate：解码时按显示矩阵转正，输出像素已经是正确方向。
+ */
 export async function transcodeTask(input, dir, { timeoutMs }) {
 	const out = join(dir, "out.mp4");
-	const scale = "scale='if(gte(iw,ih),min(1920,iw),-2)':'if(gte(iw,ih),-2,min(1920,ih))'";
 	await run(
 		"ffmpeg",
 		[
 			"-v", "error", "-i", input.path,
 			"-map", "0:v:0", "-map", "0:a:0?",
-			"-vf", `${scale},format=yuv420p`,
-			"-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+			"-c:v", "libx265", "-tag:v", "hvc1", "-preset", "veryfast", "-crf", "23",
+			"-pix_fmt", "yuv420p",
 			"-c:a", "aac", "-b:a", "128k",
 			"-movflags", "+faststart", "-y", out,
 		],
 		{ timeoutMs, capture: false },
 	);
-	return out;
+	const buf = await readFile(out);
+	const body = {
+		in: { sha256: input.sha256, size: input.size, crc32: input.crc32 },
+		out: {
+			sha256: createHash("sha256").update(buf).digest("hex"),
+			size: buf.length,
+			crc32: crc32(buf) >>> 0,
+		},
+	};
+	return { body, outPath: out };
 }
 
 /**

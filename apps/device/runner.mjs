@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { compressTask, deriveTask, metaTask, saveInput, transcodeTask } from "../processor/lib.mjs";
+import { isHevcVideo } from "../../packages/shared/src/video.ts";
 import { ApiError } from "./client.mjs";
 
 /**
@@ -77,7 +78,7 @@ export async function runJob(api, plan, progress = {}, local = null) {
 		}
 		progress.source ??= plan.inputs.length ? "local" : null;
 
-		const results = { derive: null, meta: {}, transcoded: false, compress: null };
+		const results = { derive: null, meta: {}, transcode: null, compress: null };
 		const d = plan.derive;
 		if (d) {
 			onStage("derive");
@@ -107,7 +108,7 @@ export async function runJob(api, plan, progress = {}, local = null) {
 			onStage("meta");
 			results.meta[id] = await metaTask(inputs.get(id));
 		}
-		if (plan.transcode) results.transcoded = await transcode(call, base, q, plan, inputs, results, dir, onStage);
+		if (plan.transcode) results.transcode = await transcode(call, base, q, plan, inputs, results, dir, onStage);
 		const c = plan.compress;
 		if (c) {
 			onStage("compress");
@@ -175,25 +176,30 @@ async function fromLocal(call, base, q, f, path, local, counted) {
 }
 
 /**
- * 普通视频转码。时长按读到的元数据判断（和服务端一样超过 maxDurationMs 不转），读不到时长也转（服务端用不上就删掉）。
- * 转码失败不让任务失败（和容器一样），只是没有 H.264 预览。
+ * 非 HEVC 的普通视频转成 HEVC（替换原件）。时长 / 大小 / 编码按 derive 读到的元数据判断（和服务端一致）：
+ * 已经是 HEVC 的不转，超过上限的不转（handler 会永久失败，不浪费设备时间）。转码失败不让任务失败（handler 会退回重试）。
+ * 转了就上传到 outputs.hevc，返回 { in, out }；没转返回 null。
  */
 async function transcode(call, base, q, plan, inputs, results, dir, onStage) {
-	const seconds = Number(results.derive?.meta?.Duration);
-	if (Number.isFinite(seconds) && seconds * 1000 > plan.transcode.maxDurationMs) return false;
+	const meta = results.derive?.meta ?? {};
+	if (isHevcVideo(meta)) return null;
+	const seconds = Number(meta.Duration);
+	if (Number.isFinite(seconds) && seconds * 1000 > plan.transcode.maxDurationMs) return null;
+	const file = inputs.get(plan.transcode.fileId);
+	if (file.size > plan.transcode.maxBytes) return null;
 	onStage("transcode");
 	const work = join(dir, "transcode");
 	await mkdir(work);
-	let out;
+	let r;
 	try {
-		out = await transcodeTask(inputs.get(plan.transcode.fileId), work, { timeoutMs: TRANSCODE_TIMEOUT_MS });
+		r = await transcodeTask(file, work, { timeoutMs: TRANSCODE_TIMEOUT_MS });
 	} catch (e) {
 		console.warn(JSON.stringify({ event: "transcode_failed", jobId: plan.jobId, error: String(e?.message ?? e).slice(0, 300) }));
-		return false;
+		return null;
 	}
 	onStage("upload");
-	await upload(call, base, q, "video_preview", plan.outputs.video_preview, out);
-	return true;
+	await upload(call, base, q, "hevc", plan.outputs.hevc, r.outPath);
+	return r.body;
 }
 
 async function upload(call, base, q, name, key, path) {

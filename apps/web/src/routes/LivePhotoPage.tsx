@@ -39,12 +39,8 @@ export function LivePhotoPage() {
 	/** 视频帧的宽高比（时间轴缩略图按它排版，避免被压扁 / 拉长） */
 	const [aspect, setAspect] = useState(16 / 9);
 
-	// 优先用 H.264 预览（所有浏览器都能解码、抽帧）；没有就用原件。
-	const src = a
-		? a.files.find((f) => f.role === "video_preview")
-			? `/api/a/${a.id}/video_preview?v=${a.derived_rev}`
-			: `/api/a/${a.id}/original`
-		: undefined;
+	// 只播原件（只存 HEVC）：用 <video> + canvas 抽帧生成时间轴缩略图。
+	const src = a ? `/api/a/${a.id}/original` : undefined;
 
 	// 用屏幕外的第二个 <video> 抽一帧生成时间轴缩略图
 	useEffect(() => {

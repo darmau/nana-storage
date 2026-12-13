@@ -14,7 +14,7 @@ sidebar:
 ## Current limitations
 
 - Safari on iPhone can only upload still images. For complete Live Photos, export unmodified originals from Photos on a Mac and upload those; see [Uploading](../../guide/upload/#exporting-originals-from-iphone--mac).
-- Videos over 5 minutes or 2 GB aren't transcoded; only the original is kept (Safari and Macs play it directly).
+- Only HEVC (H.265) video is stored; non-HEVC uploads are converted to HEVC. A non-HEVC video over 5 minutes or 2 GB can't be converted in the cloud and is kept as-is.
 - The motion part of Live Photos isn't transcoded: browsers that can't decode HEVC, such as Firefox, show the still photo only.
 - Videos can't be rotated or cropped.
 - RAW processing hasn't been tested with files from every camera. If a RAW fails to decode, please open an issue with the camera model.

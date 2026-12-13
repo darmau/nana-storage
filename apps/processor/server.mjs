@@ -19,7 +19,7 @@ import { composeTask, compressTask, deriveTask, metaTask, parseCrop, posterTask,
  *                       x-fingerprint: skip 时指纹和人脸都不算（旋转只重做缩略图）。算失败时 fp / faces 为 null，不影响其他结果。
  *                       x-mask：打码的笔画（mask.mjs，最多约 11 KB）：缩略图和预览上盖住的地方变成毛玻璃，同样返回底图 base；
  *                       响应的 mask 原样带回。
- *   /tasks/transcode  → video/mp4（带 Content-Length）
+ *   /tasks/transcode  → 非 HEVC 视频转 HEVC：JSON + 紧跟着的 MP4（x-json-length，同 compress），见 lib.mjs 的 transcodeTask。
  *   /tasks/poster     → JSON { in: { sha256, size, crc32 }, out: { sha256, size, crc32, width, height } } + 紧跟着的 JPEG（同 compress）。
  *                       x-at-ms：帧的时间（毫秒）。
  *   /tasks/compress   → JSON { sha256, size, crc32, skipped, out } + 紧跟着的压缩后的 JPEG（x-json-length 是 JSON 的字节数；
@@ -78,10 +78,16 @@ const tasks = {
 
 	async transcode(req, res, dir) {
 		const timeoutMs = Math.min(Number(req.headers["x-timeout-ms"]) || 600_000, 14 * 60_000);
-		const out = await transcodeTask(await receive(req, dir), dir, { timeoutMs });
-		const { size } = await stat(out);
-		res.writeHead(200, { "content-type": "video/mp4", "content-length": String(size) });
-		await pipeline(createReadStream(out), res);
+		const { body, outPath } = await transcodeTask(await receive(req, dir), dir, { timeoutMs });
+		const head = Buffer.from(JSON.stringify(body));
+		const { size } = await stat(outPath);
+		res.writeHead(200, {
+			"content-type": "application/octet-stream",
+			"content-length": String(head.length + size),
+			"x-json-length": String(head.length),
+		});
+		res.write(head);
+		await pipeline(createReadStream(outPath), res);
 	},
 
 	async poster(req, res, dir) {
