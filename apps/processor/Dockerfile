@@ -102,6 +102,9 @@ COPY --from=device-src *.mjs package.json /srv/device/
 # runner.mjs 同样直接加载 video.ts（判断视频是否 HEVC）。
 COPY --from=shared-src group.ts video.ts /packages/shared/src/
 COPY --from=device-src public /srv/device/public
+# 设备端用非 root 用户运行：宿主文件可能是 0600（编辑器 / umask 造成的），COPY 会原样保留，node 就读不了。
+# 这些源文件只有几十 KB，事后 chmod 多一层无所谓（大模型才用 --chmod 避免多存一遍）。a+rX 给文件加读、给目录加可进入。
+RUN chmod -R a+rX /srv/device /packages/shared/src
 WORKDIR /srv/device
 # 设置和 cloudflared 的登录凭据放在 volume 里（compose.yaml），用非 root 用户运行
 RUN mkdir -p /data /home/node/.cloudflared && chown node:node /data /home/node/.cloudflared
