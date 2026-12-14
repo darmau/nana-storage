@@ -9,7 +9,11 @@ import { type DehydratedState, dehydrate, hydrate, type Query, type QueryClient 
  * 应用外壳（index.html）每次都要经过 Access 鉴权，登录过期后页面打不开，也就读不到这份缓存。
  *
  * 上限：只存白名单里的查询；分页列表只存第一页、最近的 MAX_LISTS 个；时间线只存最新的 MAX_MONTHS 个月；
- * 保存在缓存变化后最多每 SAVE_THROTTLE_MS 一次（纯本地写入，没有请求）。换了部署版本或超过 MAX_AGE_MS 就丢弃。
+ * 保存在缓存变化后最多每 SAVE_THROTTLE_MS 一次（纯本地写入，没有请求）。形状版本变了或超过 MAX_AGE_MS 就丢弃。
+ *
+ * 跨部署保留：不跟部署版本走（否则每次部署后第一次打开都要等网络才有内容）。部署后照旧先显示上次的数据，
+ * 后台重验证时列表 ETag 带部署版本（src/dbcache.ts），新部署必然回 200 和新数据，拿到就覆盖。
+ * 代价是部署改了返回格式时要手动给 SNAPSHOT_VERSION +1，不然恢复出来的旧形状会短暂显示（重验证后纠正）。
  */
 
 const DB_NAME = "nana-cache";
@@ -24,12 +28,17 @@ const MAX_FOLDERS = 50;
 const MAX_MONTHS = 6;
 
 interface Snapshot {
-	buster: string;
+	version: number;
 	savedAt: number;
 	state: DehydratedState;
 }
 
-const buster = __APP_BUILD__.commit;
+/**
+ * 持久化数据的形状版本。改了白名单里任何查询结果的结构（TimelineItem / Page / FolderInfo /
+ * AlbumSummary / StorageSummary / PeopleList / SmartSetSummary 的字段增删、含义或顺序变化）时 +1。
+ * 只是服务端逻辑变化、形状没变的部署不用动它：本地缓存跨部署保留，打开后后台重验证拿到新数据就覆盖。
+ */
+const SNAPSHOT_VERSION = 1;
 
 function openDb(): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {
@@ -52,14 +61,16 @@ async function idb<T>(mode: IDBTransactionMode, fn: (store: IDBObjectStore) => I
 	});
 }
 
-/** 要存的查询：key 的第一段 → 能存的条件 */
-function kind(q: Query): "list" | "folder" | "month" | "other" | null {
+/** 要存的查询：key 的第一段 → 能存的条件。只存结果只取决于服务端数据、和当前时间无关的查询（和列表 ETag 的名单一个标准）。 */
+export function kind(q: Query): "list" | "folder" | "month" | "other" | null {
 	if (q.state.status !== "success" || q.state.data === undefined) return null;
 	const [head, a, b] = q.queryKey as unknown[];
 	if (head === "list") return "list";
 	if (head === "folders") return q.queryKey.length === 2 ? "folder" : null; // 不存 unfinished（和时间有关）
 	if (head === "timeline") return a === "buckets" ? "other" : a === "month" && typeof b === "string" ? "month" : null;
 	if (head === "albums" || head === "storage-summary") return "other";
+	if (head === "people") return a === "list" ? "other" : null; // 人物列表（含隐藏列表）；详情 / 人脸和时间有关，不存
+	if (head === "smart-sets") return q.queryKey.length === 1 ? "other" : null; // 只存主题列表；refreshing 等瞬时状态恢复后由重验证覆盖
 	return null;
 }
 
@@ -102,7 +113,7 @@ async function save(qc: QueryClient) {
 	const state = firstPageOnly(
 		dehydrate(qc, { shouldDehydrateQuery: (q) => keep.has(q.queryHash), shouldDehydrateMutation: () => false }),
 	);
-	const snap: Snapshot = { buster, savedAt: Date.now(), state };
+	const snap: Snapshot = { version: SNAPSHOT_VERSION, savedAt: Date.now(), state };
 	await idb("readwrite", (s) => s.put(snap, KEY));
 }
 
@@ -114,7 +125,7 @@ export async function restoreQueryCache(qc: QueryClient): Promise<void> {
 			idb<Snapshot | undefined>("readonly", (s) => s.get(KEY)),
 			new Promise<undefined>((r) => setTimeout(r, RESTORE_TIMEOUT_MS)),
 		]);
-		if (snap && snap.buster === buster && Date.now() - snap.savedAt < MAX_AGE_MS) {
+		if (snap && snap.version === SNAPSHOT_VERSION && Date.now() - snap.savedAt < MAX_AGE_MS) {
 			hydrate(qc, snap.state);
 			// 恢复出来的一律算过期（哪怕刚存不到 staleTime），挂载时在后台重新请求
 			const hashes = new Set(snap.state.queries.map((q) => q.queryHash));
