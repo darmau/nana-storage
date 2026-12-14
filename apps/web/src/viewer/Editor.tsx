@@ -13,13 +13,15 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react
 import { t } from "../i18n";
 import { IconBlur, IconCrop, IconRotate, IconUndo } from "../ui/icons";
 import { drawMaskOverlay, frostImage, simplify } from "./frost";
+import { inpaintImage } from "./inpaint";
+import { lamaStatus, runTile } from "./lama";
 
 /**
  * 查看器的编辑模式：旋转、裁切和打码。只改缩略图和预览（服务端用 rotate 任务按新的角度、裁切框和打码重新生成，1 次 derive），原件不动。
  * 底图是旋转之后、裁切之前、没有打码的整张图（都没有时就是预览，否则用处理时另存的底图），旋转先用 CSS 转过去。
  * 裁切框是 0–1 的比例，相对于编辑界面里看到的方向（底图再转过 turn 度），和服务端存的一致。
- * 打码（毛玻璃，见 frost.ts）：涂抹的笔画存成相对于旋转之前的整张图的坐标（shared 的 MaskStroke），笔刷大小固定（屏幕上的大小），
- * 盖住的脸不再参与人物识别（服务端判断）。
+ * 打码（修复预览，见 inpaint.ts / lama.ts）：涂抹的笔画存成相对于旋转之前的整张图的坐标（shared 的 MaskStroke），笔刷大小固定（屏幕上的大小），
+ * 盖住的脸不再参与人物识别（服务端判断）。涂抹时用毛玻璃（frost.ts）做即时占位，停笔 350ms 后算 LaMa 修复预览，失败退回毛玻璃。
  */
 
 const FULL: CropBox = { x: 0, y: 0, w: 1, h: 1 };
@@ -51,6 +53,45 @@ export interface EditPreviewSpec {
 
 const pointsOf = (strokes: MaskStroke[]) => strokes.reduce((n, s) => n + s.p.length / 2, 0);
 
+/**
+ * LaMa 修复预览：active（打码模式）时笔画变化后 debounce 350ms 再算，代数计数器丢弃过期结果。
+ * 成功返回整张修复 canvas，失败 / 未就绪返回 null（调用方退回毛玻璃）。没有轮询，模型只在第一次需要时下载一次。
+ */
+function useInpaintFill(imgRef: React.RefObject<HTMLImageElement | null>, strokes: MaskStroke[], rotation: number, active: boolean) {
+	const [fill, setFill] = useState<HTMLCanvasElement | null>(null);
+	const [pending, setPending] = useState(false);
+	const gen = useRef(0);
+	useEffect(() => {
+		const id = ++gen.current;
+		if (!active || !strokes.length || !imgRef.current) {
+			setFill(null);
+			setPending(false);
+			return;
+		}
+		// 笔画变了：旧结果先撤下（新笔画盖住的地方在旧结果里还是原像素），退回毛玻璃占位
+		setFill(null);
+		setPending(true);
+		const timer = setTimeout(() => {
+			inpaintImage(imgRef.current!, strokes, rotation, runTile)
+				.then((c) => {
+					if (gen.current !== id) return;
+					setFill(c);
+					setPending(false);
+				})
+				.catch(() => {
+					if (gen.current !== id) return;
+					setFill(null);
+					setPending(false);
+				});
+		}, 350);
+		return () => {
+			gen.current++;
+			clearTimeout(timer);
+		};
+	}, [imgRef, strokes, rotation, active]);
+	return { fill, pending };
+}
+
 export function Editor({
 	source,
 	onCancel,
@@ -72,6 +113,8 @@ export function Editor({
 	const frostRef = useRef<HTMLCanvasElement | null>(null);
 	/** 底图的毛玻璃版本：第一次用到时才算（约 1 百万像素，一次几十毫秒） */
 	const getFrost = useCallback(() => (frostRef.current ??= imgRef.current ? frostImage(imgRef.current) : null), []);
+	/** LaMa 修复预览（打码模式才触发），pending 表示模型正在加载或正在算 */
+	const inpaint = useInpaintFill(imgRef, strokes, source.rotation, mode === "mask");
 
 	const rotate = () => {
 		setTurn((v) => (v + 90) % 360);
@@ -97,11 +140,12 @@ export function Editor({
 	const save = () => {
 		if (!natural) return;
 		if (!changed) return onCancel();
-		const frosted = strokes.length ? getFrost() : null;
+		// 修复预览优先，没有（未就绪 / 失败）时用毛玻璃
+		const base = strokes.length ? (inpaint.fill ?? getFrost()) : null;
 		let overlay: HTMLCanvasElement | null = null;
-		if (frosted) {
+		if (base) {
 			overlay = document.createElement("canvas");
-			drawMaskOverlay(overlay, frosted, strokes, source.rotation);
+			drawMaskOverlay(overlay, base, strokes, source.rotation);
 		}
 		onSave({
 			rotation: (source.rotation + turn) % 360,
@@ -174,7 +218,7 @@ export function Editor({
 						)}
 						{natural &&
 							(mode === "crop" ? (
-								<CropStage src={source.url} natural={natural} turn={turn} crop={crop} onCrop={setCrop} strokes={strokes} rotation={source.rotation} getFrost={getFrost} />
+								<CropStage src={source.url} natural={natural} turn={turn} crop={crop} onCrop={setCrop} strokes={strokes} rotation={source.rotation} getFrost={getFrost} fill={inpaint.fill} />
 							) : (
 								<MaskStage
 									src={source.url}
@@ -184,6 +228,7 @@ export function Editor({
 									rotation={source.rotation}
 									strokes={strokes}
 									getFrost={getFrost}
+									fill={inpaint.fill}
 									onStroke={addStroke}
 								/>
 							))}
@@ -193,7 +238,7 @@ export function Editor({
 
 			{mode === "mask" && (
 				<p role="status" className={`shrink-0 px-4 pt-2 text-center text-xs ${full ? "text-danger" : "text-muted"}`}>
-					{full ? t.viewer.maskFull : t.viewer.maskHint}
+					{full ? t.viewer.maskFull : inpaint.pending || lamaStatus().state === "loading" ? t.viewer.maskPreviewPending : t.viewer.maskHint}
 				</p>
 			)}
 			<div className="flex shrink-0 flex-wrap items-center justify-center gap-2 pb-[max(1rem,var(--safe-bottom))] pt-3">
@@ -280,7 +325,7 @@ function TurnedImage({ src, w, h, turn }: { src: string; w: number; h: number; t
 	return <img src={src} alt="" draggable={false} className="absolute max-w-none" style={turnedStyle(w, h, turn)} />;
 }
 
-/** 打码的覆盖层（底图方向），和 TurnedImage 叠在一起。draw 每次笔画变化时重画。 */
+/** 打码的覆盖层（底图方向），和 TurnedImage 叠在一起。draw 每次笔画变化时重画。fill 是 LaMa 修复结果，没有时用毛玻璃。 */
 function MaskLayer({
 	w,
 	h,
@@ -288,6 +333,7 @@ function MaskLayer({
 	rotation,
 	strokes,
 	getFrost,
+	fill,
 	canvasRef,
 }: {
 	w: number;
@@ -296,16 +342,17 @@ function MaskLayer({
 	rotation: number;
 	strokes: MaskStroke[];
 	getFrost: () => HTMLCanvasElement | null;
+	fill: HTMLCanvasElement | null;
 	canvasRef?: React.RefObject<HTMLCanvasElement | null>;
 }) {
 	const own = useRef<HTMLCanvasElement>(null);
 	const ref = canvasRef ?? own;
 	useLayoutEffect(() => {
 		const c = ref.current;
-		const f = strokes.length ? getFrost() : null;
+		const f = strokes.length ? (fill ?? getFrost()) : null;
 		if (c && f) drawMaskOverlay(c, f, strokes, rotation);
 		else if (c) c.getContext("2d")?.clearRect(0, 0, c.width, c.height);
-	}, [strokes, rotation, getFrost, ref]);
+	}, [strokes, rotation, getFrost, fill, ref]);
 	return <canvas ref={ref} aria-hidden className="pointer-events-none absolute max-w-none" style={turnedStyle(w, h, turn)} />;
 }
 
@@ -337,6 +384,7 @@ function CropStage({
 	strokes,
 	rotation,
 	getFrost,
+	fill,
 }: {
 	src: string;
 	natural: [number, number];
@@ -346,6 +394,7 @@ function CropStage({
 	strokes: MaskStroke[];
 	rotation: number;
 	getFrost: () => HTMLCanvasElement | null;
+	fill: HTMLCanvasElement | null;
 }) {
 	const ref = useRef<HTMLDivElement>(null);
 	const parent = useParentSize(ref);
@@ -374,7 +423,7 @@ function CropStage({
 				<div className="relative" style={{ width: w, height: h }} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
 					<div className="absolute inset-0 overflow-hidden">
 						<TurnedImage src={src} w={w} h={h} turn={turn} />
-						<MaskLayer w={w} h={h} turn={turn} rotation={rotation} strokes={strokes} getFrost={getFrost} />
+						<MaskLayer w={w} h={h} turn={turn} rotation={rotation} strokes={strokes} getFrost={getFrost} fill={fill} />
 					</div>
 					<div
 						className="absolute cursor-move border border-white/90 shadow-[0_0_0_9999px_rgba(0,0,0,0.6)]"
@@ -422,6 +471,7 @@ function MaskStage({
 	rotation,
 	strokes,
 	getFrost,
+	fill,
 	onStroke,
 }: {
 	src: string;
@@ -431,6 +481,7 @@ function MaskStage({
 	rotation: number;
 	strokes: MaskStroke[];
 	getFrost: () => HTMLCanvasElement | null;
+	fill: HTMLCanvasElement | null;
 	onStroke: (s: MaskStroke) => void;
 }) {
 	const ref = useRef<HTMLDivElement>(null);
@@ -509,7 +560,8 @@ function MaskStage({
 				>
 					<div className="absolute inset-0 overflow-hidden">
 						<TurnedImage src={src} w={w} h={h} turn={turn} />
-						<MaskLayer w={w} h={h} turn={turn} rotation={rotation} strokes={strokes} getFrost={getFrost} canvasRef={canvasRef} />
+						{/* 正在涂抹时永远用毛玻璃（即时），停笔后才显示修复结果 */}
+						<MaskLayer w={w} h={h} turn={turn} rotation={rotation} strokes={strokes} getFrost={getFrost} fill={drawing.current ? null : fill} canvasRef={canvasRef} />
 					</div>
 					{/* 裁切框外压暗：只是提示，打码对整张图生效 */}
 					<div

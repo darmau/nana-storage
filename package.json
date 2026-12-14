@@ -13,7 +13,7 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "e2e": "node scripts/e2e-upload.mjs",
     "smoke:processor": "cd apps/processor && sh test/smoke.sh",
-    "ci": "pnpm check:cost-rules && pnpm check:i18n --strict && pnpm --filter @nana/web build && pnpm -r typecheck && pnpm --filter @nana/worker test && pnpm --filter @nana/web test",
+    "ci": "pnpm check:cost-rules && pnpm check:i18n --strict && pnpm --filter @nana/web build && pnpm -r typecheck && pnpm --filter @nana/worker test && pnpm --filter @nana/web test && node --test apps/processor/test/*.test.mjs",
     "deploy": "node scripts/render-wrangler.mjs && pnpm --filter @nana/worker run deploy:prod",
     "setup": "node scripts/setup.mjs"
   },

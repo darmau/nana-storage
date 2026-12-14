@@ -15,3 +15,5 @@ wrangler.deploy.json
 .chrome-profile/
 .perf-shots/
 apps/extension/nana-extension.zip
+apps/web/src/assets/lama-512-int8.onnx
+apps/web/src/assets/lama-parts/

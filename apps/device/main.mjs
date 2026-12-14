@@ -494,12 +494,15 @@ server.listen(PORT, "0.0.0.0", () => {
  */
 async function selfCheck() {
 	const { run, FACES_ENABLED } = await import("../processor/lib.mjs");
-	const files = FACES_ENABLED ? ["clip-vision.onnx", "face-det.onnx", "face-rec.onnx"] : ["clip-vision.onnx"];
+	const files = FACES_ENABLED
+		? ["clip-vision.onnx", "face-det.onnx", "face-rec.onnx", "lama-512-int8.onnx"]
+		: ["clip-vision.onnx", "lama-512-int8.onnx"];
 	for (const f of files) await access(`/app/model/${f}`, constants.R_OK);
 	for (const [cmd, args] of [["vips", ["--version"]], ["exiftool", ["-ver"]], ["ffmpeg", ["-version"]]]) await run(cmd, args, { timeoutMs: 10_000 });
-	// 推理线程池能打开模型（顺便把 CLIP 预先加载进第一个 worker）
+	// 推理线程池能打开模型（顺便把 CLIP 和打码修复模型预先加载进第一个 worker）
 	// 选项和 lib.mjs 的 embed() 一样，预先加载的就是之后处理用的那个会话
 	await pool.open("/app/model/clip-vision.onnx", { interOpNumThreads: 1, graphOptimizationLevel: "all" });
+	await pool.open("/app/model/lama-512-int8.onnx", { interOpNumThreads: 1, graphOptimizationLevel: "all" });
 }
 healthy = await selfCheck().then(
 	() => true,

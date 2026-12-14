@@ -17,7 +17,7 @@ import { composeTask, compressTask, deriveTask, metaTask, parseCrop, posterTask,
  *                       x-preview-transport: stream 时预览不放进 JSON（全尺寸预览有十几 MB，base64 进 JSON 太占 Worker 内存）：
  *                       响应体是 JSON 加紧跟着的预览字节，x-json-length 是 JSON 的字节数。
  *                       x-fingerprint: skip 时指纹和人脸都不算（旋转只重做缩略图）。算失败时 fp / faces 为 null，不影响其他结果。
- *                       x-mask：打码的笔画（mask.mjs，最多约 11 KB）：缩略图和预览上盖住的地方变成毛玻璃，同样返回底图 base；
+ *                       x-mask：打码的笔画（mask.mjs，最多约 11 KB）：缩略图和预览上盖住的地方用 LaMa 修复补全，同样返回底图 base；
  *                       响应的 mask 原样带回。
  *   /tasks/transcode  → 非 HEVC 视频转 HEVC：JSON + 紧跟着的 MP4（x-json-length，同 compress），见 lib.mjs 的 transcodeTask。
  *   /tasks/poster     → JSON { in: { sha256, size, crc32 }, out: { sha256, size, crc32, width, height } } + 紧跟着的 JPEG（同 compress）。

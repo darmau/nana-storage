@@ -7,7 +7,21 @@ import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import ort from "onnxruntime-node";
 import { analyzeFaces, avatarSprite, FACE_MODEL_VER } from "./faces.mjs";
-import { frost, frostSize, netpbm, parseMask, rasterizeMask } from "./mask.mjs";
+import {
+	MASK_TILE,
+	accumulateTile,
+	fillPixels,
+	localStrokes,
+	maskBBox,
+	maskRasterSize,
+	netpbm,
+	packTile,
+	parseMask,
+	rasterizeMask,
+	regionFor,
+	regionScale,
+	tilePlan,
+} from "./mask.mjs";
 
 /**
  * 处理代码本体：容器的 HTTP 外壳（server.mjs）和设备端处理（apps/device）共用这一份，结果完全一致。
@@ -20,7 +34,7 @@ import { frost, frostSize, netpbm, parseMask, rasterizeMask } from "./mask.mjs";
  *                       x-preview-transport: stream 时预览不放进 JSON（全尺寸预览有十几 MB，base64 进 JSON 太占 Worker 内存）：
  *                       响应体是 JSON 加紧跟着的预览字节，x-json-length 是 JSON 的字节数。
  *                       x-fingerprint: skip 时指纹和人脸都不算（旋转只重做缩略图）。算失败时 fp / faces 为 null，不影响其他结果。
- *                       x-mask：打码的笔画（mask.mjs），缩略图和预览上盖住的地方变成毛玻璃；指纹和人脸照样按没打码的图算。
+ *                       x-mask：打码的笔画（mask.mjs），缩略图和预览上盖住的地方用 LaMa 修复补全；指纹和人脸照样按没打码的图算。
  *                       响应里的 mask 原样带回实际用过的笔画，Worker 据此确认（旧版容器不认这个头，不能悄悄生成没打码的预览）。
  *                       faces：{ model, faces: [{ x, y, w, h, px, score, sharpness, embedding }], sprite }，见 faces.mjs。视频不算。
  *   /tasks/transcode  → 非 HEVC 视频转 HEVC（transcodeTask）：JSON 加紧跟着的 MP4（x-json-length，同 compress）。
@@ -56,6 +70,8 @@ const CLIP_SIZE = 224;
 const CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073];
 const CLIP_STD = [0.26862954, 0.26130258, 0.27577711];
 let clipSession;
+/** 打码修复（LaMa）会话，见 mask.mjs 和 applyMask。 */
+let lamaSession;
 
 /**
  * 人脸（人物）：在长边 FACE_EDGE 的图上检测，见 faces.mjs。头像拼成一张 WebP（sprite，base64），没有脸时为 null。
@@ -78,6 +94,7 @@ export function setSessionFactory(fn) {
 	openSession = fn;
 	clipSession = undefined;
 	faceSessions = undefined;
+	lamaSession = undefined;
 }
 export { ort };
 
@@ -365,34 +382,67 @@ async function deriveImages(source, dir, rotation, edge = PREVIEW_EDGE, onThumb,
 }
 
 /**
- * 打码：src（未旋转的预览）上被笔画盖住的地方换成毛玻璃，写到 out。
- * 毛玻璃和蒙版都在长边 FROST_EDGE 的小图上算，再放大回原尺寸混合（见 mask.mjs）。
+ * 打码：src（未旋转的预览）上被笔画盖住的地方用 LaMa 修复（inpainting）补全，写到 out。
+ * 只在笔画包围盒加边距的区域上推理：长边缩到 ≤ REGION_MAX，最多 4 块 512 瓦片（见 mask.mjs），
+ * 容器耗时和照片分辨率无关。填充放大回区域尺寸、嵌进全尺寸画布，按蒙版混合。
  * 混合以原图为第一个输入，色彩配置（ICC）跟着它保留，和不打码的预览一样。
  */
 async function applyMask(src, out, dir, strokes, big) {
 	const W = await header(src, "width");
 	const H = await header(src, "height");
 	let input = src;
-	// 灰度或带透明通道的（PNG 之类）先转成 3 通道，才能和毛玻璃逐像素混合
+	// 灰度或带透明通道的（PNG 之类）先转成 3 通道，才能和填充逐像素混合
 	if ((await header(src, "bands")) !== 3) {
 		const srgb = join(dir, "mask-srgb.v");
 		input = join(dir, "mask-rgb.v");
 		await run("vips", ["colourspace", src, srgb, "srgb"], { timeoutMs: 30_000 });
 		await run("vips", ["extract_band", srgb, input, "0", "--n", "3"], { timeoutMs: 30_000 });
 	}
-	const [w, h] = frostSize(W, H);
-	const { px } = await rgbImage(input, dir, w, ["--size", "force"], "frost-src", h);
-	const frostSmall = join(dir, "frost.ppm");
-	const keepSmall = join(dir, "frost-keep.pgm");
-	await writeBuffer(frostSmall, netpbm(frost(px, w, h), w, h, 3));
-	// 蒙版取反：1 保留原图，0 用毛玻璃（ifthenelse 以原图为第一个输入）
-	await writeBuffer(keepSmall, netpbm(rasterizeMask(strokes, w, h).map((v) => 255 - v), w, h, 1));
-	const frostBig = join(dir, "frost-big.v");
-	const keepBig = join(dir, "frost-keep-big.v");
-	const up = (from, to) => run("vips", ["thumbnail", from, to, String(W), "--height", String(H), "--size", "force"], { timeoutMs: big ? 90_000 : 30_000 });
-	await up(frostSmall, frostBig);
-	await up(keepSmall, keepBig);
-	await run("vips", ["ifthenelse", keepBig, input, frostBig, `${out}[${WEBP_OPTS}]`, "--blend"], { timeoutMs: big ? 120_000 : 30_000 });
+	// 在长边 1024 的小蒙版上找包围盒，加边距得到区域（换算回全分辨率像素）
+	const [mw, mh] = maskRasterSize(W, H);
+	const smallMask = rasterizeMask(strokes, mw, mh);
+	const bbox = maskBBox(smallMask, mw, mh);
+	if (!bbox) {
+		// 笔画没盖住任何像素中心（极小的点）：和没打码一样
+		await run("vips", ["copy", src, `${out}[${WEBP_OPTS}]`], { timeoutMs: 30_000 });
+		return;
+	}
+	const reg = regionFor(bbox, mw, mh);
+	const rx = Math.floor((reg.x * W) / mw);
+	const ry = Math.floor((reg.y * H) / mh);
+	const rw = Math.min(W - rx, Math.ceil((reg.w * W) / mw));
+	const rh = Math.min(H - ry, Math.ceil((reg.h * H) / mh));
+	// 裁出区域，长边缩到 ≤ REGION_MAX（不放大），模型只在这张小图上跑
+	const regionV = join(dir, "mask-region.v");
+	await run("vips", ["crop", input, regionV, String(rx), String(ry), String(rw), String(rh)], { timeoutMs: 30_000 });
+	const [tw, th] = regionScale(rw, rh);
+	const { px } = await rgbImage(regionV, dir, tw, ["--size", "force"], "mask-region", th);
+	const mask = rasterizeMask(localStrokes(strokes, { x: rx, y: ry, w: rw, h: rh }, W, H), tw, th);
+	lamaSession ??= openSession("/app/model/lama-512-int8.onnx", ORT_OPTS).catch((e) => {
+		lamaSession = undefined; // 下次再试
+		throw e;
+	});
+	const session = await lamaSession;
+	const fill = new Float32Array(tw * th * 3);
+	const wsum = new Float32Array(tw * th);
+	for (const tile of tilePlan(tw, th)) {
+		const feeds = { input: new ort.Tensor("float32", packTile(px, tw, th, mask, tile), [1, 4, MASK_TILE, MASK_TILE]) };
+		const res = await session.run(feeds);
+		accumulateTile(fill, wsum, res.output.data, tw, th, tile);
+	}
+	const fillSmall = join(dir, "mask-fill.ppm");
+	await writeBuffer(fillSmall, netpbm(fillPixels(fill, wsum), tw, th, 3));
+	// 放大回区域尺寸，嵌进全尺寸画布（区域外是黑的，蒙版在那里都是 0，不会用到）
+	const fillRegion = join(dir, "mask-fill-region.v");
+	await run("vips", ["thumbnail", fillSmall, fillRegion, String(rw), "--height", String(rh), "--size", "force"], { timeoutMs: big ? 90_000 : 30_000 });
+	const fillBig = join(dir, "mask-fill-big.v");
+	await run("vips", ["embed", fillRegion, fillBig, String(rx), String(ry), String(W), String(H), "--extend", "black"], { timeoutMs: big ? 90_000 : 30_000 });
+	// 蒙版取反：1 保留原图，0 用填充（ifthenelse 以原图为第一个输入）；从小图放大，边缘自然羽化
+	const keepSmall = join(dir, "mask-keep.pgm");
+	await writeBuffer(keepSmall, netpbm(smallMask.map((v) => 255 - v), mw, mh, 1));
+	const keepBig = join(dir, "mask-keep-big.v");
+	await run("vips", ["thumbnail", keepSmall, keepBig, String(W), "--height", String(H), "--size", "force"], { timeoutMs: big ? 90_000 : 30_000 });
+	await run("vips", ["ifthenelse", keepBig, input, fillBig, `${out}[${WEBP_OPTS}]`, "--blend"], { timeoutMs: big ? 120_000 : 30_000 });
 }
 
 /** 裁切框换算成像素（left, top, width, height），至少 1 像素、不超出图片。 */

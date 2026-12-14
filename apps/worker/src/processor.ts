@@ -307,7 +307,8 @@ export class Processor extends DurableObject<Env> {
 				...(input.skipFingerprint ? { "x-fingerprint": "skip" } : {}),
 				...(big ? { "x-preview-edge": String(input.previewEdge), "x-preview-transport": "stream" } : {}),
 			},
-			big ? FULL_PREVIEW_TIMEOUT_MS : IMAGE_JOB_TIMEOUT_MS,
+			// 打码要跑最多 4 次 LaMa 推理（容器 1 vCPU 可能超过普通图片任务的 60 秒），放宽到全尺寸预览的超时
+			big || input.mask ? FULL_PREVIEW_TIMEOUT_MS : IMAGE_JOB_TIMEOUT_MS,
 			async (res) => {
 				type Body = Omit<DeriveOutput, "thumbSize" | "previewSize"> & {
 					thumb: string;

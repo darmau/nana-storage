@@ -65,6 +65,16 @@ RUN set -e; \
 # 人脸模型来自上面的 faces 阶段（NANA_FACES=off 时没有文件）。
 COPY --from=faces /out/ /app/model/
 
+# 打码修复模型 LaMa（固定 512×512 输入、weight-only int8，约 62 MB，Apache-2.0），盖住的地方用周围内容补全（mask.mjs）。
+# g-ronimo/lama 的 ONNX 导出：FFT 换成 matmul，CPU 上比动态尺寸版快约 1.8 倍。固定 512 输入，瓦片几何见 mask.mjs。
+# 前端预览用同一份权重（apps/web/scripts/fetch-lama.mjs 下载同一个文件），换模型时两边一起改。
+RUN set -e; \
+    node -e 'fetch(process.argv[1]).then(async (r) => { if (!r.ok) throw new Error(r.status); require("fs").writeFileSync(process.argv[2], Buffer.from(await r.arrayBuffer())); })' \
+      "https://huggingface.co/g-ronimo/lama/resolve/7be723c92809c3b52f1bc11c1c403081b5243656/lama_512_int8.onnx" \
+      /app/model/lama-512-int8.onnx; \
+    echo "cab19978adc306622fe37ef60d4a52103b99c98141d499c2a2366a7ed1255dbe  /app/model/lama-512-int8.onnx" | sha256sum -c -; \
+    chmod 644 /app/model/lama-512-int8.onnx
+
 COPY lib.mjs faces.mjs mask.mjs ./
 ARG NANA_FACES
 ENV NODE_ENV=production NANA_FACES=${NANA_FACES}

@@ -7,4 +7,6 @@ packages:
   - "packages/*"
 allowBuilds:
   esbuild: true
+  # onnxruntime-web 的间接依赖；postinstall 只打印版本提示，不需要运行
+  protobufjs: false
   workerd: true

@@ -1146,6 +1146,8 @@ function VideoPlayer({ asset, poster }: { asset: AssetDetail; poster: string }) 
 /** 等后台生成编辑后的新图：每 2 秒看一次，最多 30 次（约 1 分钟，和 rotate 任务的超时相当）。 */
 const EDIT_POLL_MS = 2000;
 const EDIT_POLL_MAX = 30;
+/** 打码要跑神经网络修复，服务端放宽到全尺寸预览的超时（180 秒），等待也跟着放宽。 */
+const EDIT_POLL_MAX_MASK = 90;
 
 /**
  * 编辑的保存：PATCH 角度和裁切框（服务端版本号 +1、建 rotate 任务），保存期间用 pending（底图 + CSS）显示编辑结果，
@@ -1168,7 +1170,8 @@ function useEditSave(id: string, asset: AssetDetail | undefined, onDone: () => v
 			await api(`/assets/${forId}`, { method: "PATCH", json: { rotation: r.rotation, crop: r.crop, mask: r.mask } });
 			// 已经保存了：轮询出错（断网之类）就不等了，之后刷新列表时会拿到新图
 			try {
-				for (let i = 0; i < EDIT_POLL_MAX; i++) {
+				const pollMax = r.mask ? EDIT_POLL_MAX_MASK : EDIT_POLL_MAX;
+				for (let i = 0; i < pollMax; i++) {
 					await new Promise((res) => setTimeout(res, EDIT_POLL_MS));
 					const fresh = await qc.fetchQuery({
 						queryKey: ["asset", forId],

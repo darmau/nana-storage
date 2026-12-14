@@ -181,12 +181,13 @@ api.notFound((c) => c.json({ error: "not found" }, 404));
 /**
  * Vite 打包出来的 /assets/*-<hash>.* 内容不会变，允许浏览器长期缓存（仍然是 private，不进 CDN）。
  * 否则每次打开应用都要为每个 JS / CSS 文件发一次重新验证请求（每次都过 Worker 和鉴权）。
- * 不存在的路径会被 SPA 回退成 index.html，所以只认真正的脚本 / 样式类型，index.html 自己仍然每次验证。
+ * 打码修复模型（.onnx）和 onnxruntime 的 .wasm 也是带 hash 的构建产物，同样长期缓存（几十 MB，每次重下太贵）。
+ * 不存在的路径会被 SPA 回退成 index.html，所以只认真正的脚本 / 样式 / 模型类型，index.html 自己仍然每次验证。
  */
-const HASHED_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|mjs|css)$/;
-function cacheHashedAsset(pathname: string, res: Response): { res: Response; hashed: boolean } {
+const HASHED_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:js|mjs|css|onnx|wasm)$/;
+export function cacheHashedAsset(pathname: string, res: Response): { res: Response; hashed: boolean } {
 	const type = res.headers.get("Content-Type") ?? "";
-	if (res.status !== 200 || !HASHED_ASSET.test(pathname) || !/javascript|css/.test(type)) return { res, hashed: false };
+	if (res.status !== 200 || !HASHED_ASSET.test(pathname) || !/javascript|css|octet-stream|wasm/.test(type)) return { res, hashed: false };
 	const out = new Response(res.body, res);
 	out.headers.set("Cache-Control", "private, max-age=31536000, immutable");
 	return { res: out, hashed: true };
