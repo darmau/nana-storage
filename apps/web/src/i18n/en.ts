@@ -346,7 +346,6 @@ export const en: Messages = {
 		editCrop: "Crop",
 		editMask: "Mask",
 		maskHint: "Brush over areas to remove. Covered faces are left out of People.",
-		maskPreviewPending: "Generating inpaint preview…",
 		maskUndo: "Undo",
 		maskClear: "Clear all",
 		maskFull: "Too many masked areas. Undo some to continue.",

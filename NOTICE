@@ -31,15 +31,14 @@ Machine learning models (apps/processor/Dockerfile)
 
   * LaMa inpainting model (masking / content-aware fill), fixed-512 int8 ONNX
     export by g-ronimo (huggingface.co/g-ronimo/lama). Downloaded at build time
-    for both the processor image (apps/processor/Dockerfile) and the web editor
-    preview (apps/web/scripts/fetch-lama.mjs). Apache License 2.0.
+    for the processor image (apps/processor/Dockerfile). Apache License 2.0.
     See https://github.com/advimman/lama (Samsung Research).
 
 Container software (Debian packages and npm)
 
   * libvips, libheif and its plugins, LibRaw, ExifTool, FFmpeg
     (Debian builds, each under its own GPL / LGPL / Artistic-style license).
-  * ONNX Runtime (onnxruntime-node, onnxruntime-web). MIT License.
+  * ONNX Runtime (onnxruntime-node). MIT License.
   * cloudflared (device image only). Apache License 2.0.
 
 Map data

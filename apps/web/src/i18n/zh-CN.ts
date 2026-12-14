@@ -339,7 +339,6 @@ export const zhCN = {
 		editCrop: "裁切",
 		editMask: "打码",
 		maskHint: "涂抹要移除的地方，盖住的人脸不再参与人物识别",
-		maskPreviewPending: "正在生成修复预览…",
 		maskUndo: "撤销",
 		maskClear: "全部清除",
 		maskFull: "打码的地方太多了，先撤销一些再继续",

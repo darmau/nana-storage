@@ -2,7 +2,6 @@ import { SELF, env } from "cloudflare:test";
 import { SignJWT, exportJWK, generateKeyPair } from "jose";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { authenticate } from "../src/auth";
-import { cacheHashedAsset } from "../src/index";
 import { EXTENSION_ORIGIN } from "../src/security";
 
 const TEAM = new URL(env.ACCESS_TEAM_DOMAIN).origin;
@@ -161,26 +160,6 @@ describe("HTTP layer", () => {
 		const missing = await SELF.fetch("http://example.com/assets/missing-AbCd1234.js", { headers: await auth() });
 		expect(missing.headers.get("cache-control")).toBe("private, no-cache");
 		expect((await SELF.fetch(`http://example.com${script}`)).status).toBe(403);
-	});
-
-	it("caches hashed model / wasm assets like bundles, but not SPA fallbacks or unhashed paths", () => {
-		const ok = (path: string, type: string) => {
-			const { res, hashed } = cacheHashedAsset(path, new Response("x", { status: 200, headers: { "Content-Type": type } }));
-			expect(hashed).toBe(true);
-			expect(res.headers.get("cache-control")).toBe("private, max-age=31536000, immutable");
-		};
-		ok("/assets/lama-512-int8-AbCd1234.onnx", "application/octet-stream");
-		ok("/assets/ort-wasm-simd-threaded-AbCd1234.wasm", "application/wasm");
-		ok("/assets/index-AbCd1234.js", "application/javascript");
-		const no = (path: string, type: string) => {
-			const { hashed } = cacheHashedAsset(path, new Response("x", { status: 200, headers: { "Content-Type": type } }));
-			expect(hashed).toBe(false);
-		};
-		// 不存在的路径被 SPA 回退成 index.html（text/html），不能长期缓存
-		no("/assets/missing-AbCd1234.onnx", "text/html");
-		no("/assets/model.onnx", "application/octet-stream"); // 没有 hash
-		no("/assets/model-AbCd1234.onnx", "text/plain"); // 类型不对
-		no("/lama-512-int8-AbCd1234.onnx", "application/octet-stream"); // 不在 /assets/ 下
 	});
 
 	it("rejects mutations without the CSRF header", async () => {
