@@ -416,7 +416,9 @@ async function applyMask(src, out, dir, strokes, big) {
 	const regionV = join(dir, "mask-region.v");
 	await run("vips", ["crop", input, regionV, String(rx), String(ry), String(rw), String(rh)], { timeoutMs: 30_000 });
 	const [tw, th] = regionScale(rw, rh);
-	const { px } = await rgbImage(regionV, dir, tw, ["--size", "force"], "mask-region", th);
+	// 注意 name 不能和 regionV 同名：rgbImage 会把 vips thumbnail 的输出写到 `${name}.v`，
+	// 和输入是同一个文件时 vips 边读边截断，mmap 越界直接 SIGBUS。
+	const { px } = await rgbImage(regionV, dir, tw, ["--size", "force"], "mask-region-small", th);
 	const mask = rasterizeMask(localStrokes(strokes, { x: rx, y: ry, w: rw, h: rh }, W, H), tw, th);
 	lamaSession ??= openSession("/app/model/lama-512-int8.onnx", ORT_OPTS).catch((e) => {
 		lamaSession = undefined; // 下次再试
