@@ -516,9 +516,10 @@ function MaskStage({
 		}
 	};
 	const move = (e: React.PointerEvent) => {
-		if (!pointers.current.has(e.pointerId)) return;
 		const [x, y] = local(e);
+		// 鼠标悬停时也要跟着显示笔刷光标（此时没按下，不在 pointers 里），所以要先于守卫
 		moveCursor(x, y, e.pointerType === "mouse");
+		if (!pointers.current.has(e.pointerId)) return;
 		pointers.current.set(e.pointerId, [x, y]);
 		if (pointers.current.size === 2 && pinch.current) {
 			const pts = [...pointers.current.values()];
