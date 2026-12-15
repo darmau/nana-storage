@@ -4,53 +4,75 @@ import { type ZipEntry, uniqueNames, zipLayout } from "./zip";
 
 /**
  * 批量下载：
- *   POST /api/downloads { ids }   → 把文件清单存进 KV（10 分钟），返回 { url, files, bytes, skipped }
- *   GET  /api/downloads/:token     → 流式 zip（Content-Length 已知，浏览器能显示进度）
+ *   POST /api/downloads { ids } 或 { folderId } → 把文件清单存进 KV（10 分钟），返回 { url, files, bytes, skipped }
+ *   GET  /api/downloads/:token                  → 流式 zip（Content-Length 已知，浏览器能显示进度）
  * 浏览器直接打开 GET 链接，由它自己的下载管理器接收，几 GB 的数据也不会进页面内存。
  * 只打包原始文件（原件、RAW、Live 视频）；还没处理完、没有 CRC32 的文件会被跳过。
+ * folderId 只下载当前文件夹（不含子文件夹和归档），文件数量不受选择接口的 1000 条限制；
+ * 传输时逐个读取 R2 对象，不会同时下载整个文件夹。
  */
 
 type Bindings = { Bindings: Env };
 export const downloads = new Hono<Bindings>();
 
 const TTL_SECONDS = 600;
-const MAX_FILES = 3000;
 const KEY = (token: string) => `dl:${token}`;
+const ID = z.string().regex(/^[0-9A-Z]{26}$/);
+const DownloadBody = z.union([z.object({ ids: z.array(ID).min(1).max(1000) }).strict(), z.object({ folderId: ID }).strict()]);
 
 interface Manifest {
 	name: string;
 	files: (ZipEntry & { key: string })[];
 }
 
-downloads.post("/", async (c) => {
-	const { ids } = z
-		.object({ ids: z.array(z.string().regex(/^[0-9A-Z]{26}$/)).min(1).max(1000) })
-		.parse(await c.req.json());
+interface DownloadRow {
+	r2_key: string;
+	original_name: string | null;
+	size: number;
+	crc32: number | null;
+	role: string;
+	taken_at: number | null;
+	tz_offset_min: number | null;
+	asset_id: string;
+}
 
-	const rows: {
-		r2_key: string;
-		original_name: string | null;
-		size: number;
-		crc32: number | null;
-		role: string;
-		taken_at: number | null;
-		tz_offset_min: number | null;
-		asset_id: string;
-	}[] = [];
-	for (let i = 0; i < ids.length; i += 90) {
-		const chunk = ids.slice(i, i + 90);
-		const { results } = await c.env.DB.prepare(
-			`SELECT f.r2_key, f.original_name, f.size, f.crc32, f.role, a.taken_at, a.tz_offset_min, a.id AS asset_id
-			 FROM asset_files f JOIN assets a ON a.id = f.asset_id
-			 WHERE a.id IN (${chunk.map(() => "?").join(",")}) AND f.role IN ('original','raw','live_video')`,
-		)
-			.bind(...chunk)
-			.all<(typeof rows)[number]>();
-		rows.push(...results);
+downloads.post("/", async (c) => {
+	const body = DownloadBody.parse(await c.req.json());
+	let rows: DownloadRow[] = [];
+	let name: string | null = null;
+
+	if ("folderId" in body) {
+		const [folder, result] = await Promise.all([
+			c.env.DB.prepare("SELECT name FROM folders WHERE id = ?").bind(body.folderId).first<{ name: string }>(),
+			c.env.DB.prepare(
+				`SELECT f.r2_key, f.original_name, f.size, f.crc32, f.role, a.taken_at, a.tz_offset_min, a.id AS asset_id
+				 FROM assets a INDEXED BY assets_folder_visible CROSS JOIN asset_files f
+				 ON f.asset_id = a.id AND f.role IN ('original','raw','live_video')
+				 WHERE a.folder_id = ? AND a.deleted_at IS NULL AND a.status = 'ready' AND a.archived = 0`,
+			)
+				.bind(body.folderId)
+				.all<DownloadRow>(),
+		]);
+		if (!folder) return c.json({ error: "not found" }, 404);
+		name = `${uniqueNames([folder.name])[0]}.zip`;
+		rows = result.results;
+	} else {
+		const { ids } = body;
+		for (let i = 0; i < ids.length; i += 90) {
+			const chunk = ids.slice(i, i + 90);
+			const { results } = await c.env.DB.prepare(
+				`SELECT f.r2_key, f.original_name, f.size, f.crc32, f.role, a.taken_at, a.tz_offset_min, a.id AS asset_id
+				 FROM asset_files f JOIN assets a ON a.id = f.asset_id
+				 WHERE a.id IN (${chunk.map(() => "?").join(",")}) AND f.role IN ('original','raw','live_video')`,
+			)
+				.bind(...chunk)
+				.all<DownloadRow>();
+			rows.push(...results);
+		}
 	}
 	rows.sort((a, b) => (b.taken_at ?? 0) - (a.taken_at ?? 0) || a.asset_id.localeCompare(b.asset_id) || a.role.localeCompare(b.role));
 
-	const ready = rows.filter((r) => r.crc32 !== null).slice(0, MAX_FILES);
+	const ready = rows.filter((r) => r.crc32 !== null);
 	const names = uniqueNames(ready.map((r) => r.original_name ?? `${r.asset_id}-${r.role}`));
 	const files = ready.map((r, i) => ({
 		key: r.r2_key,
@@ -63,7 +85,7 @@ downloads.post("/", async (c) => {
 
 	const stamp = new Date().toISOString().slice(0, 16).replace(/[-:T]/g, "");
 	const token = [...crypto.getRandomValues(new Uint8Array(24))].map((b) => b.toString(16).padStart(2, "0")).join("");
-	const manifest: Manifest = { name: `photos-${stamp}.zip`, files };
+	const manifest: Manifest = { name: name ?? `photos-${stamp}.zip`, files };
 	await c.env.KV.put(KEY(token), JSON.stringify(manifest), { expirationTtl: TTL_SECONDS });
 
 	return c.json({
@@ -109,7 +131,7 @@ downloads.get("/:token", async (c) => {
 		headers: {
 			"Content-Type": "application/zip",
 			"Content-Length": String(totalSize),
-			"Content-Disposition": `attachment; filename="${manifest.name}"`,
+			"Content-Disposition": `attachment; filename="photos.zip"; filename*=UTF-8''${encodeURIComponent(manifest.name)}`,
 			"Cache-Control": "private, no-store",
 		},
 	});

@@ -17,9 +17,10 @@ afterEach(() => vi.restoreAllMocks());
 
 const ID = (n: number) => `QP${String(n).padStart(24, "0")}`;
 
-/** 请求一个接口，返回它执行过的 SQL 和参数。 */
-async function capture(path: string): Promise<{ sql: string; binds: unknown[] }[]> {
+/** 请求一个接口，返回它执行过的 SQL 和参数。传 body 时发 POST。 */
+async function capture(path: string, body?: unknown): Promise<{ sql: string; binds: unknown[] }[]> {
 	const seen: { sql: string; binds: unknown[] }[] = [];
+	const method = body === undefined ? "GET" : "POST";
 	const withSession = env.DB.withSession.bind(env.DB);
 	vi.spyOn(env.DB, "withSession").mockImplementation((arg?: string) => {
 		const session = withSession(arg as never);
@@ -37,7 +38,13 @@ async function capture(path: string): Promise<{ sql: string; binds: unknown[] }[
 		};
 		return session;
 	});
-	const res = await SELF.fetch(`http://example.com/api${path}`, { headers: await authHeaders() });
+	const res = await SELF.fetch(`http://example.com/api${path}`, {
+		method,
+		headers: await authHeaders(
+			method === "GET" ? {} : { Origin: "http://example.com", "X-Requested-With": "nana", "Content-Type": "application/json" },
+		),
+		body: body === undefined ? undefined : JSON.stringify(body),
+	});
 	expect(res.status, path).toBe(200);
 	await res.arrayBuffer();
 	vi.restoreAllMocks();
@@ -142,6 +149,11 @@ for (const stats of [false, true]) describe(`list query plans ${stats ? "with sk
 			.run();
 		// 相似照片折叠：给前两张一个组，指纹供增量分组 / 补建的查询计划检查用
 		await env.DB.prepare("UPDATE assets SET stack_id = 's:QPSTACK0000000000000000000' WHERE id IN (?, ?)").bind(ID(1), ID(2)).run();
+		await env.DB.prepare(
+			"INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, crc32, original_name, created_at) VALUES ('QPFILE0000000000000000000A', ?, 'original', 'o/qp/1', 'image/jpeg', 3, 0, 'qp.jpg', 0)",
+		)
+			.bind(ID(1))
+			.run();
 		await env.DB.batch(
 			Array.from({ length: 10 }, (_, i) =>
 				env.DB.prepare(
@@ -194,6 +206,15 @@ for (const stats of [false, true]) describe(`list query plans ${stats ? "with sk
 			expect(p, p).not.toMatch(/assets_timeline/);
 			expect(p, p).toMatch(/assets_folder_visible/);
 		}
+	});
+
+	it("folder downloads read assets_folder_visible", async () => {
+		const stmts = await capture("/downloads", { folderId: "QPFOLDER00000000000000000A" });
+		const stmt = stmts.find((s) => s.sql.includes("CROSS JOIN asset_files"));
+		expect(stmt).toBeTruthy();
+		const p = await plan(stmt!.sql, stmt!.binds);
+		expect(p, p).toMatch(/assets_folder_visible/);
+		expect(p, p).not.toMatch(/assets_timeline/);
 	});
 
 	it("folder stats read assets_folder_visible", async () => {

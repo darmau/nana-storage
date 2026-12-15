@@ -537,6 +537,8 @@ export const en: Messages = {
 		folderName: "Folder name",
 		renameFolder: "Rename folder",
 		deleteFolder: "Delete folder",
+		downloadOriginals: "Download folder originals",
+		preparingDownload: "Preparing download…",
 		coverMenu: "Set cover…",
 		coverTitle: (name: string) => `Cover for “${name}”`,
 		coverHint: "Tap a photo to use it as the cover. You can open subfolders or go up to pick a photo from another folder.",

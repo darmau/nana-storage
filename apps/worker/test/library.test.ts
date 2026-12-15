@@ -242,6 +242,40 @@ describe("folders", () => {
 		expect((await call("DELETE", `/folders/${a.json.id}`)).status).toBe(200);
 	});
 
+	it("downloads all ready originals in the current folder as one streaming zip", async () => {
+		const folder = await call("POST", "/folders", { name: "旅行" });
+		const child = await call("POST", "/folders", { name: "子文件夹", parentId: folder.json.id });
+		await seed(1, { folder: folder.json.id });
+		await seed(2, { folder: child.json.id }); // 不混入子文件夹
+		await seed(3, { folder: folder.json.id, deleted: Date.now() });
+		await seed(4, { folder: folder.json.id });
+		await seed(5, { folder: folder.json.id }); // 还没有 CRC32，跳过
+		await seed(6, { folder: folder.json.id });
+		await env.DB.prepare("UPDATE assets SET archived = 1 WHERE id = ?").bind(id(4)).run();
+		await env.DB.prepare("UPDATE asset_files SET crc32 = 891568578, original_name = 'same.jpg' WHERE asset_id IN (?, ?)")
+			.bind(id(1), id(6))
+			.run();
+
+		const r = await call<{ url: string; files: number; bytes: number; skipped: number }>("POST", "/downloads", { folderId: folder.json.id });
+		expect(r).toMatchObject({ status: 200, json: { files: 2, bytes: 6, skipped: 1 } });
+		const token = r.json.url.split("/").at(-1)!;
+		const manifest = await env.KV.get<{ name: string; files: { key: string; name: string }[] }>(`dl:${token}`, "json");
+		expect(manifest?.name).toBe("旅行.zip");
+		expect(manifest?.files).toEqual([
+			{ key: `o/${id(6)}/F6`, name: "same.jpg", size: 3, crc32: 891568578, mtime: 1714500000006 },
+			{ key: `o/${id(1)}/F1`, name: "same (2).jpg", size: 3, crc32: 891568578, mtime: 1714500000001 },
+		]);
+
+		const zip = await SELF.fetch(`http://example.com${r.json.url}`, { headers: await authHeaders() });
+		const bytes = await zip.arrayBuffer();
+		expect(zip.status).toBe(200);
+		expect(zip.headers.get("content-disposition")).toContain(encodeURIComponent("旅行.zip"));
+		expect(Number(zip.headers.get("content-length"))).toBe(bytes.byteLength);
+		expect((await call("POST", "/downloads", { folderId: child.json.id })).status).toBe(409);
+		expect((await call("POST", "/downloads", { folderId: id(99) })).status).toBe(404);
+		expect((await call("POST", "/downloads", { ids: [id(1)], folderId: folder.json.id })).status).toBe(400);
+	});
+
 	it("rejects bad folder names", async () => {
 		for (const name of ["..", "a/b", " "]) expect((await call("POST", "/folders", { name })).status).toBe(400);
 	});

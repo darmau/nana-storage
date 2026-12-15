@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import { t } from "../i18n";
-import { batch, emptyTrash, invalidateLibrary } from "../library/actions";
+import { batch, downloadFolder, emptyTrash, invalidateLibrary } from "../library/actions";
 import { LibraryList } from "../library/LibraryList";
 import { armLibrarySync } from "../library/sync";
 import { FolderPicker } from "../library/Pickers";
@@ -29,6 +29,7 @@ import {
 	IconCheck,
 	IconChevronRight,
 	IconEdit,
+	IconDownload,
 	IconFolder,
 	IconFolderMove,
 	IconGrid,
@@ -263,6 +264,7 @@ interface PageAction {
 	icon: React.ReactNode;
 	onSelect: () => void;
 	danger?: boolean;
+	disabled?: boolean;
 	/** 桌面按钮上也显示图标 */
 	showIcon?: boolean;
 }
@@ -272,13 +274,13 @@ interface PageAction {
  * 手机上全部收进“更多”菜单，标题和路径不会被挤到换行。
  */
 export function PageActions({ actions = [], menu = [] }: { actions?: PageAction[]; menu?: PageAction[] }) {
-	const toItem = ({ label, icon, onSelect, danger }: PageAction): MenuItem => ({ label, icon, onSelect, danger });
+	const toItem = ({ label, icon, onSelect, danger, disabled }: PageAction): MenuItem => ({ label, icon, onSelect, danger, disabled });
 	const menuItems = menu.map(toItem);
 	const all: MenuItem[] = [...actions.map(toItem), ...(actions.length && menu.length ? ["sep" as const] : []), ...menuItems];
 	return (
 		<>
 			{actions.map((a) => (
-				<button key={a.label} className={`btn hidden sm:inline-flex ${a.danger ? "btn-danger" : ""}`} onClick={a.onSelect}>
+				<button key={a.label} className={`btn hidden sm:inline-flex ${a.danger ? "btn-danger" : ""}`} onClick={a.onSelect} disabled={a.disabled}>
 					{a.showIcon && a.icon}
 					{a.label}
 				</button>
@@ -307,6 +309,8 @@ export function FoldersPage() {
 	useProcessingRefresh(pending?.items.filter((u) => u.state === "processing").length ?? 0);
 	const unfinishedIn = (f: FolderChild) => pending?.children[f.id] ?? 0;
 	const [err, setErr] = useState<string | null>(null);
+	const [downloading, setDownloading] = useState(false);
+	const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
 	const current = data?.path.at(-1);
 	useDocumentTitle(folderId === "root" ? t.folders.title : current?.name);
 	const [type, setType] = useTypeFilter();
@@ -354,6 +358,20 @@ export function FoldersPage() {
 		});
 	};
 	const rename = () => current && void renameFolder(current);
+	const download = async () => {
+		if (!current || downloading) return;
+		setErr(null);
+		setDownloadMessage(null);
+		setDownloading(true);
+		try {
+			const r = await downloadFolder(current.id);
+			setDownloadMessage(t.actions.downloading(r.files, r.skipped));
+		} catch (e) {
+			setErr(errorText(e));
+		} finally {
+			setDownloading(false);
+		}
+	};
 	const remove = () =>
 		current &&
 		void removeFolder(current, () => {
@@ -425,6 +443,12 @@ export function FoldersPage() {
 								? [
 										{ label: t.folders.renameFolder, icon: <IconEdit size={18} />, onSelect: rename },
 										coverItem(current),
+										{
+											label: downloading ? t.folders.preparingDownload : t.folders.downloadOriginals,
+											icon: <IconDownload size={18} />,
+											disabled: downloading,
+											onSelect: () => void download(),
+										},
 										{ label: t.folders.deleteFolder, icon: <IconTrash size={18} />, danger: true, onSelect: remove },
 									]
 								: []),
@@ -435,6 +459,7 @@ export function FoldersPage() {
 			<FolderPeople folderId={folderId} value={person} onChange={setPerson} />
 			<ListFilters type={type} setType={setType} showArchived={showArchived} setShowArchived={setShowArchived} />
 			{err && <p className="text-sm text-danger">{err}</p>}
+			{downloadMessage && <p className="text-sm text-muted">{downloadMessage}</p>}
 			{/* 子文件夹的骨架只在根目录显示：下层大多没有子文件夹，先画出卡片再消失反而跳一下（照片网格有自己的骨架） */}
 			{!data && folderId === "root" && (view === "list" ? <FolderRowsSkeleton /> : <FolderCardsSkeleton />)}
 			{!!data?.children.length && view === "list" && <FolderRows folders={data.children} unfinishedIn={unfinishedIn} onMenu={folderMenu} />}

@@ -533,6 +533,8 @@ export const zhCN = {
 		folderName: "文件夹名称",
 		renameFolder: "重命名文件夹",
 		deleteFolder: "删除文件夹",
+		downloadOriginals: "下载文件夹原图",
+		preparingDownload: "正在准备下载…",
 		coverMenu: "设置封面…",
 		coverTitle: (name: string) => `“${name}”的封面`,
 		coverHint: "点一张照片设为封面。可以进入子文件夹或回到上级，选其他文件夹里的照片。",

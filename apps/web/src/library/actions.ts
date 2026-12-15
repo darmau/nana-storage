@@ -106,12 +106,16 @@ export async function removeFromAlbum(qc: QueryClient, albumId: string, ids: str
 	return res;
 }
 
+interface DownloadResult {
+	url: string;
+	files: number;
+	bytes: number;
+	skipped: number;
+}
+
 /** 让浏览器自己的下载管理器接收 zip（不经过页面内存）。 */
-export async function downloadZip(ids: string[]) {
-	const r = await api<{ url: string; files: number; bytes: number; skipped: number }>("/downloads", {
-		method: "POST",
-		json: { ids },
-	});
+async function startDownload(json: { ids: string[] } | { folderId: string }) {
+	const r = await api<DownloadResult>("/downloads", { method: "POST", json });
 	const a = document.createElement("a");
 	a.href = r.url;
 	a.rel = "noopener";
@@ -119,6 +123,15 @@ export async function downloadZip(ids: string[]) {
 	a.click();
 	a.remove();
 	return r;
+}
+
+export function downloadZip(ids: string[]) {
+	return startDownload({ ids });
+}
+
+/** 当前文件夹的全部原图，由服务端逐文件流式打包；不需要前端先加载所有分页。 */
+export function downloadFolder(folderId: string) {
+	return startDownload({ folderId });
 }
 
 /**
