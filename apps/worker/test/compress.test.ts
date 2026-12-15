@@ -1,6 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { compressAsset } from "../src/compress";
+import { compressAsset, compressible } from "../src/compress";
 import { guardStub } from "../src/guard";
 import { handleJobMessage, handlers } from "../src/jobs";
 import type { ProcessorLike } from "../src/process";
@@ -42,14 +42,14 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 }
 
 /** 假的容器：按设定返回压缩结果，压缩了就把字节写到 outputKey。 */
-const fake = { result: null as ((size: number, sha: string, maxPixels: number) => CompressOutput) | null, calls: [] as string[], maxPixels: [] as number[] };
+const fake = { result: null as ((size: number, sha: string, maxEdge: number) => CompressOutput) | null, calls: [] as string[], maxEdge: [] as number[] };
 const fakeProcessor = () =>
 	({
-		compress: async (inputKey: string, outputKey: string, maxPixels = 0) => {
+		compress: async (inputKey: string, outputKey: string, maxEdge = 0) => {
 			fake.calls.push(inputKey);
-			fake.maxPixels.push(maxPixels);
+			fake.maxEdge.push(maxEdge);
 			const file = await env.DB.prepare("SELECT size, sha256 FROM asset_files WHERE r2_key = ?").bind(inputKey).first<{ size: number; sha256: string }>();
-			const value = fake.result!(file!.size, file!.sha256, maxPixels);
+			const value = fake.result!(file!.size, file!.sha256, maxEdge);
 			if (value.out) await env.PHOTOS.put(outputKey, "small");
 			return { ok: true, value, containerSeconds: 3 };
 		},
@@ -81,7 +81,7 @@ describe("original compression", () => {
 		handlers.compress = (job, e) => compressAsset(job, e, fakeProcessor);
 		fake.result = shrink;
 		fake.calls.length = 0;
-		fake.maxPixels.length = 0;
+		fake.maxEdge.length = 0;
 		await guardStub(env).reset();
 		await env.DB.batch([env.DB.prepare("DELETE FROM jobs"), env.DB.prepare("DELETE FROM asset_files"), env.DB.prepare("DELETE FROM assets")]);
 	});
@@ -150,7 +150,7 @@ describe("original compression", () => {
 		expect((await jobOf(1))!.status).toBe("done");
 
 		const f = await original(1);
-		expect(f).toMatchObject({ size: 10 * MB, sha256: "e".repeat(64), crc32: 99, compress_state: 1, source_sha256: sha(1), source_size: 40 * MB });
+		expect(f).toMatchObject({ mime: "image/webp", original_name: "IMG_1.webp", size: 10 * MB, sha256: "e".repeat(64), crc32: 99, compress_state: 1, source_sha256: sha(1), source_size: 40 * MB });
 		expect(f!.r2_key).toBe(`oa/${id(1)}/c-${job!.id}-1`);
 		expect(await env.PHOTOS.head(`o/${id(1)}/F1`)).toBeNull(); // 旧文件删掉了
 		expect(await env.PHOTOS.head(f!.r2_key)).not.toBeNull();
@@ -166,7 +166,7 @@ describe("original compression", () => {
 		expect(check.json.existing).toEqual({ [sha(1)]: id(1) });
 	});
 
-	it("converts PNG to same-size WebP and never downscales it", async () => {
+	it("converts PNG to WebP and applies the same long-edge limit", async () => {
 		await seed(1, 40 * MB, { mime: "image/png", width: 6000, height: 8000 });
 		fake.result = (size, s) => ({
 			sha256: s,
@@ -174,12 +174,12 @@ describe("original compression", () => {
 			width: 8000,
 			height: 6000,
 			skipped: null,
-			out: { sha256: "e".repeat(64), size: Math.floor(size / 4), crc32: 99, mime: "image/webp", width: 8000, height: 6000 },
+			out: { sha256: "e".repeat(64), size: Math.floor(size / 4), crc32: 99, mime: "image/webp", width: 4000, height: 3000 },
 		});
-		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json).toEqual({ queued: 1, skipped: 0 });
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 4000 })).json).toEqual({ queued: 1, skipped: 0 });
 		const job = await jobOf(1);
 		expect(await handleJobMessage({ jobId: job!.id }, env)).toBe("ack");
-		expect(fake.maxPixels).toEqual([12_000_000]); // 参数照传，但 PNG 的输出尺寸不随它缩小
+		expect(fake.maxEdge).toEqual([4000]);
 
 		const f = await original(1);
 		expect(f).toMatchObject({
@@ -191,11 +191,13 @@ describe("original compression", () => {
 			source_size: 40 * MB,
 		});
 		const asset = await env.DB.prepare("SELECT width, height, file_name, file_size FROM assets WHERE id = ?").bind(id(1)).first();
-		expect(asset).toEqual({ width: 6000, height: 8000, file_name: "IMG_1.webp", file_size: 10 * MB });
+		expect(asset).toEqual({ width: 3000, height: 4000, file_name: "IMG_1.webp", file_size: 10 * MB });
 		const done = await call("GET", "/compress/done?state=compressed");
 		expect(done.json.items.map((i: unknown[]) => i[0])).toEqual([id(1)]);
 		expect(done.json.details[0][0]).toBe("IMG_1.webp");
-		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json).toEqual({ queued: 0, skipped: 1 });
+		// 同一上限不重复处理，更大的上限也不会把小图放大
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 4000 })).json).toEqual({ queued: 0, skipped: 1 });
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 8000 })).json).toEqual({ queued: 0, skipped: 1 });
 	});
 
 	it("keeps animated PNG unchanged with an explicit skip reason", async () => {
@@ -205,24 +207,31 @@ describe("original compression", () => {
 		expect(await handleJobMessage({ jobId: (await jobOf(1))!.id }, env)).toBe("ack");
 		expect(await original(1)).toMatchObject({ mime: "image/png", original_name: "IMG_1.PNG", compress_state: 2, compress_skip: "animated" });
 		expect((await call("GET", "/compress/summary")).json.reasons).toEqual({ animated: 1 });
-		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json).toEqual({ queued: 0, skipped: 1 });
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 4000 })).json).toEqual({ queued: 0, skipped: 1 });
 	});
 
-	it("keeps the original when compression is not worth it", async () => {
+	it("replaces the original even when WebP is larger", async () => {
 		await seed(1, 8 * MB);
-		fake.result = (size, s) => ({ sha256: s, size, skipped: "not-smaller", out: null });
+		fake.result = (size, s) => ({
+			sha256: s,
+			size,
+			skipped: null,
+			out: { sha256: "e".repeat(64), size: size * 2, crc32: 99, mime: "image/webp" },
+		});
 		await call("POST", "/compress", { ids: [id(1)] });
 		await handleJobMessage({ jobId: (await jobOf(1))!.id }, env);
 		expect(await original(1)).toMatchObject({
-			r2_key: `o/${id(1)}/F1`,
-			size: 8 * MB,
-			sha256: sha(1),
-			compress_state: 2,
-			compress_skip: "not-smaller",
-			source_sha256: null,
+			mime: "image/webp",
+			original_name: "IMG_1.webp",
+			size: 16 * MB,
+			sha256: "e".repeat(64),
+			compress_state: 1,
+			compress_skip: null,
+			source_sha256: sha(1),
+			source_size: 8 * MB,
 		});
-		expect(await env.PHOTOS.head(`o/${id(1)}/F1`)).not.toBeNull();
-		expect((await call("GET", "/compress/summary")).json).toMatchObject({ skipped: 1, candidates: { count: 0 }, reasons: { "not-smaller": 1 } });
+		expect(await env.PHOTOS.head(`o/${id(1)}/F1`)).toBeNull();
+		expect((await call("GET", "/compress/summary")).json).toMatchObject({ skipped: 0, compressed: { count: 1, before: 8 * MB, after: 16 * MB } });
 	});
 
 	it("lists processed originals with the reason they were skipped", async () => {
@@ -250,8 +259,18 @@ describe("original compression", () => {
 		expect(await ids("state=compressed")).toEqual([id(4)]);
 	});
 
-	it("downscales high-resolution originals when a pixel limit is chosen", async () => {
-		// 4800 万像素，显示方向是竖的（文件里存的是 8000×6000），全尺寸预览比缩小后的长边还大
+	it("converts a legacy queued pixel target without rewriting its old column", async () => {
+		await seed(1, 12 * MB, { width: 8000, height: 6000 });
+		await env.DB.prepare("UPDATE asset_files SET compress_state = 2, compress_skip = 'not-smaller', compress_target = 12000000 WHERE id = 'F1'").run();
+		expect((await compressible(env, id(1)))?.max_edge).toBe(4000);
+		expect(await env.DB.prepare("SELECT compress_target, compress_edge FROM asset_files WHERE id = 'F1'").first()).toEqual({
+			compress_target: 12000000,
+			compress_edge: null,
+		});
+	});
+
+	it("downscales only when the original long edge exceeds the chosen limit", async () => {
+		// 文件里存的是 8000×6000，显示方向是竖的；全尺寸预览比缩小后的长边还大
 		await seed(1, 12 * MB, { width: 6000, height: 8000, previewTarget: 8000 });
 		await seed(2, 12 * MB, { width: 6000, height: 8000 });
 		fake.result = (size, s) => ({ sha256: s, size, width: 8000, height: 6000, skipped: s === sha(2) ? "extra-data" : "not-smaller", out: null });
@@ -259,36 +278,36 @@ describe("original compression", () => {
 		for (const n of [1, 2]) await handleJobMessage({ jobId: (await jobOf(n))!.id }, env);
 		await env.DB.prepare("DELETE FROM jobs").run();
 
-		// 不选分辨率：处理过的不再处理；选了：只是不值得压缩的可以再处理，带附图的不行
+		// 不选长边：处理过的不再处理；选了：旧版节省不足的可以再处理，带附图的不行
 		expect((await call("POST", "/compress", { ids: [id(1), id(2)] })).json).toEqual({ queued: 0, skipped: 2 });
-		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 123 })).status).toBe(400);
-		expect((await call("POST", "/compress", { ids: [id(1), id(2)], maxPixels: 24_000_000 })).json).toEqual({ queued: 1, skipped: 1 });
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 16_384 })).status).toBe(400);
+		expect((await call("POST", "/compress", { ids: [id(1), id(2)], maxEdge: 6000 })).json).toEqual({ queued: 1, skipped: 1 });
 
-		fake.result = (size, s, maxPixels) => {
-			const k = Math.sqrt(maxPixels / 48_000_000);
-			const out = { sha256: "e".repeat(64), size: Math.floor(size / 2), crc32: 7, width: Math.floor(8000 * k), height: Math.floor(6000 * k) };
+		fake.result = (size, s, maxEdge) => {
+			const k = maxEdge / 8000;
+			const out = { sha256: "e".repeat(64), size: Math.floor(size / 2), crc32: 7, width: Math.floor(8000 * k), height: Math.floor(6000 * k), mime: "image/webp" as const };
 			return { sha256: s, size, width: 8000, height: 6000, skipped: null, out };
 		};
 		const job = await jobOf(1);
 		await handleJobMessage({ jobId: job!.id }, env);
-		expect(fake.maxPixels.at(-1)).toBe(24_000_000);
+		expect(fake.maxEdge.at(-1)).toBe(6000);
 		expect((await jobOf(1))!.status).toBe("done");
-		expect(await original(1)).toMatchObject({ size: 6 * MB, compress_state: 1, compress_skip: null, source_sha256: sha(1), source_size: 12 * MB });
+		expect(await original(1)).toMatchObject({ mime: "image/webp", size: 6 * MB, compress_state: 1, compress_skip: null, source_sha256: sha(1), source_size: 12 * MB });
 		const a = await env.DB.prepare("SELECT width, height, preview_target FROM assets WHERE id = ?").bind(id(1)).first();
-		expect(a).toEqual({ width: 4242, height: 5656, preview_target: 5656 }); // 显示方向不变
+		expect(a).toEqual({ width: 4500, height: 6000, preview_target: 6000 }); // 显示方向不变
 
 		// 缩小之后不再超过上限，不会再处理
 		await env.DB.prepare("DELETE FROM jobs").run();
-		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 24_000_000 })).json.queued).toBe(0);
-		// 更小的上限还可以再缩一次，最早的原图的 sha256 仍然留着
-		expect((await call("POST", "/compress", { ids: [id(1)], maxPixels: 12_000_000 })).json.queued).toBe(1);
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 6000 })).json.queued).toBe(0);
+		// 更小的任意长边还可以再缩一次，最早的原图的 sha256 仍然留着
+		expect((await call("POST", "/compress", { ids: [id(1)], maxEdge: 4321 })).json.queued).toBe(1);
 	});
 
-	it("fails when the processor ignores the pixel limit", async () => {
+	it("fails when the processor ignores the long-edge limit", async () => {
 		await seed(1, 12 * MB, { width: 8000, height: 6000 });
 		// 旧版设备端：不认识上限，也不返回尺寸
 		fake.result = (size, s) => ({ sha256: s, size, skipped: null, out: { sha256: "e".repeat(64), size: size / 2, crc32: 1 } });
-		await call("POST", "/compress", { ids: [id(1)], maxPixels: 16_000_000 });
+		await call("POST", "/compress", { ids: [id(1)], maxEdge: 7000 });
 		const job = await jobOf(1);
 		await handleJobMessage({ jobId: job!.id }, env);
 		expect(await original(1)).toMatchObject({ r2_key: `o/${id(1)}/F1`, compress_state: null });

@@ -512,7 +512,7 @@ export function FoldersPage() {
 				groupByDay={byTaken}
 				datedScrubber={byTaken}
 				// 按人物筛选时，选中照片的操作和人物页一样（“这不是 X”“这是其他人物”），直接改认错的脸
-				context={person ? { kind: "person", personId: person, name: personData?.name ?? null } : { kind: "library", withArchived: showArchived }}
+				context={person ? { kind: "person", personId: person, name: personData?.name ?? null } : { kind: "library", withArchived: showArchived, canCompress: true }}
 				// 有子文件夹时不提示，只有整个目录都是空的才说“空目录”
 				empty={person ? t.people.empty : type ? t.folders.emptyType : data?.children.length ? null : t.folders.emptyDir}
 			/>

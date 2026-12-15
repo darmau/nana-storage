@@ -116,10 +116,9 @@ export async function runJob(api, plan, progress = {}, local = null) {
 			await mkdir(work);
 			const r = await compressTask(inputs.get(c.fileId), work, {
 				quality: c.quality,
-				minSaving: c.minSaving,
 				maxBytes: c.maxBytes,
 				maxDiff: c.maxDiff,
-				maxPixels: c.maxPixels ?? 0,
+				maxEdge: c.maxEdge ?? 0,
 				onStep: (step) => (progress.step = step),
 			});
 			results.compress = r.body;

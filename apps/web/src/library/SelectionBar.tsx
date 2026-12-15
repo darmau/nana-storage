@@ -1,6 +1,6 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import { containerCost, MAX_LIVE_DURATION_MS, type GuardStatus } from "@nana/shared";
+import { MAX_LIVE_DURATION_MS } from "@nana/shared";
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, errorText } from "../api";
 import { t } from "../i18n";
@@ -44,6 +44,7 @@ import {
 } from "./actions";
 import { BatchMetaEditor } from "./BatchMetaEditor";
 import { SplitDialog, StitchDialog } from "./ComposeDialogs";
+import { CompressDialog } from "./CompressDialog";
 import { AlbumPicker, FolderPicker, SmartSetPicker } from "./Pickers";
 import { MAX_SELECTION, useSelection } from "./selection";
 import { reassignPerson, removeFromPerson } from "../people/model";
@@ -51,7 +52,7 @@ import { PersonPicker } from "../people/PersonPicker";
 
 export type BarContext =
 	/** withArchived：列表里可能有归档的照片（文件夹页勾选了“显示归档照片”），归档和取消归档都提供 */
-	| { kind: "library"; withArchived?: boolean }
+	| { kind: "library"; withArchived?: boolean; canCompress?: boolean }
 	| { kind: "album"; albumId: string; withArchived?: boolean }
 	/** 归档页：只提供“取消归档” */
 	| { kind: "archive" }
@@ -62,8 +63,8 @@ export type BarContext =
 	| { kind: "smartSet"; setId: string; view: "samples" | "review" }
 	/** 主题的“结果”：和资料库一样的操作（主要是加入相册），另外可以标成“不属于这个主题” */
 	| { kind: "topicResults"; setId: string }
-	/** 整理 › 原图压缩的列表：主要操作是“压缩原图”（maxPixels 是页面上选的分辨率上限，0 不缩小），另外可以下载、删除 */
-	| { kind: "compress"; maxPixels: number };
+	/** 整理 › 压缩记录：可以再次压缩（在弹窗里选参数）、下载、删除 */
+	| { kind: "compress" };
 
 /** 加入主题样本后的提示：其中和分类器矛盾的张数。 */
 const samplesText = (label: 1 | -1) => (r: { conflicts: number }) => t.actions.addedSamples(label, r.conflicts);
@@ -88,30 +89,6 @@ const confirmDeleteForever = (n: number, fn: () => unknown) =>
 		if (ok) void fn();
 	});
 
-/** 估算用：一张大 JPEG 的容器秒数（解码 + 编码 + 校验，几千万像素的约 10–30 秒）。只用来提醒，不限制。 */
-const COMPRESS_ESTIMATE_SECONDS = 15;
-
-/**
- * 原图压缩会替换原图，先确认。顺带提醒云端处理的时间和费用（和上传面板的估算同一个算法，扣掉本月剩下的免费额度）；
- * 设备端接管时由设备处理，不产生容器费用。成本防护只读一次（打开确认框时）。
- */
-async function confirmCompress(qc: QueryClient, n: number, maxPixels: number, fn: () => unknown) {
-	const guard = await qc.fetchQuery({ queryKey: ["guard"], queryFn: () => api<GuardStatus>("/guard"), staleTime: 30_000 }).catch(() => null);
-	const seconds = n * COMPRESS_ESTIMATE_SECONDS;
-	let cost = "";
-	if (guard?.device) cost = t.compress.onDevice;
-	else if (guard) {
-		const usd = containerCost(guard.month.containerSeconds + seconds) - containerCost(guard.month.containerSeconds);
-		cost = t.compress.estimate(Math.max(1, Math.round(seconds / 60)), usd <= 0 ? "$0" : usd < 0.01 ? "< $0.01" : `$${usd.toFixed(2)}`);
-	}
-	const ok = await confirmDialog({
-		title: t.compress.confirmTitle(n),
-		message: [t.compress.confirmMessage, maxPixels ? t.compress.confirmResize(maxPixels / 10_000) : "", cost].filter(Boolean).join(" "),
-		confirmLabel: t.compress.action,
-		danger: true,
-	});
-	if (ok) void fn();
-}
 const compressDone = (r: { queued: number; skipped: number }) => t.compress.queuedDone(r.queued, r.skipped);
 
 /**
@@ -127,7 +104,7 @@ interface Actions {
 	download: (ids: string[]) => void;
 }
 
-type DialogKind = "album" | "folder" | "meta" | "smartSet" | "person" | "compose";
+type DialogKind = "album" | "folder" | "meta" | "smartSet" | "person" | "compose" | "compress";
 
 const Ctx = createContext<Actions | null>(null);
 
@@ -183,7 +160,8 @@ export function AssetActionsProvider({ context, children }: { context: BarContex
 	// 页面每次渲染都会传一个新的 context 对象，按内容固定下来，免得所有格子跟着重渲染
 	const scopeId =
 		(context.kind === "album" ? context.albumId : context.kind === "person" ? `${context.personId}:${context.name ?? ""}` : "") +
-		("withArchived" in context && context.withArchived ? ":archived" : "");
+		("withArchived" in context && context.withArchived ? ":archived" : "") +
+		(context.kind === "library" && context.canCompress ? ":compress" : "");
 	const setKey = context.kind === "smartSet" ? `${context.setId}:${context.view}` : context.kind === "topicResults" ? context.setId : "";
 	const ctx = useMemo(() => context, [context.kind, scopeId, setKey]);
 	const value = useMemo(() => ({ context: ctx, busy, run, pick, download }), [ctx, busy, run, pick, download]);
@@ -239,6 +217,16 @@ export function AssetActionsProvider({ context, children }: { context: BarContex
 							() => reassignPerson(qc, ctx.personId, dialog.ids, "person" in pick ? { personId: pick.person.id } : { name: pick.name }),
 							t.actions.reassigned,
 						);
+					}}
+				/>
+			)}
+			{dialog?.kind === "compress" && (
+				<CompressDialog
+					count={dialog.ids.length}
+					onClose={() => setDialog(null)}
+					onConfirm={(maxEdge) => {
+						setDialog(null);
+						void run(() => compressOriginals(qc, dialog.ids, maxEdge), compressDone);
 					}}
 				/>
 			)}
@@ -328,7 +316,7 @@ export function useAssetMenu() {
 			return [
 				...head,
 				"sep",
-				{ label: t.compress.action, icon: <IconCompress size={18} />, onSelect: () => void confirmCompress(qc, ids.length, context.maxPixels, () => run(() => compressOriginals(qc, ids, context.maxPixels), compressDone)) },
+				{ label: t.compress.action, icon: <IconCompress size={18} />, onSelect: () => pick("compress", ids) },
 				{ label: multi ? t.actions.download : t.actions.downloadOriginal, icon: <IconDownload size={18} />, onSelect: () => download(ids) },
 				"sep",
 				{
@@ -374,6 +362,9 @@ export function useAssetMenu() {
 			{ label: t.actions.moveToFolderMenu, icon: <IconFolderMove size={18} />, onSelect: () => pick("folder", ids) },
 			{ label: t.actions.addToTopicMenu, icon: <IconSimilar size={18} />, onSelect: () => pick("smartSet", ids) },
 			{ label: t.actions.editMetaMenu, icon: <IconEdit size={18} />, onSelect: () => pick("meta", ids) },
+			...(context.kind === "library" && context.canCompress
+				? [{ label: t.compress.actionMenu, icon: <IconCompress size={18} />, onSelect: () => pick("compress", ids) }]
+				: []),
 			...(canLive
 				? [{ label: t.actions.toLivePhoto, icon: <IconLive size={18} />, onSelect: () => void navigate({ to: "/live/$assetId", params: { assetId: id } }) }]
 				: []),
@@ -445,6 +436,9 @@ export function SelectionBar() {
 		{ label: t.actions.moveToFolderMenu, icon: <IconFolderMove size={18} />, onSelect: () => pick("folder", ids) },
 		{ label: t.actions.addToTopicMenu, icon: <IconSimilar size={18} />, onSelect: () => pick("smartSet", ids) },
 		{ label: t.actions.editMetaMenu, icon: <IconEdit size={18} />, onSelect: () => pick("meta", ids) },
+		...(context.kind === "library" && context.canCompress
+			? [{ label: t.compress.actionMenu, icon: <IconCompress size={18} />, onSelect: () => pick("compress", ids) }]
+			: []),
 		composeItem(ids, pick, true),
 		{ label: t.actions.download, icon: <IconDownload size={18} />, onSelect: () => download(ids) },
 	];
@@ -485,7 +479,7 @@ export function SelectionBar() {
 				))
 			) : context.kind === "compress" ? (
 				<>
-					<button className={btn} disabled={busy} onClick={() => void confirmCompress(qc, ids.length, context.maxPixels, () => run(() => compressOriginals(qc, ids, context.maxPixels), compressDone))}>
+					<button className={btn} disabled={busy} onClick={() => pick("compress", ids)}>
 						<IconCompress />
 						<span>{t.compress.action}</span>
 					</button>

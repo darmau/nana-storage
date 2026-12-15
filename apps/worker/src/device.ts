@@ -1,10 +1,9 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import {
-	COMPRESS_JPEG_QUALITY,
+	COMPRESS_QUALITY,
 	COMPRESS_MAX_BYTES,
 	COMPRESS_MAX_DIFF,
-	COMPRESS_MIN_SAVING,
 	CONSUMER_BUDGET_MS,
 	DEVICE_CLAIM_MAX,
 	DEVICE_OUTPUT_MAX_BYTES,
@@ -102,7 +101,7 @@ export interface DevicePlan {
 	/** 普通视频：设备按自己读到的编码 / 时长决定是否转成 HEVC（不超过 maxDurationMs / maxBytes） */
 	transcode: { fileId: string; maxDurationMs: number; maxBytes: number } | null;
 	/** 原图压缩：参数和容器路径一样（shared 的 COMPRESS_*），压缩了就上传到 outputs.compressed。outputMime 用于上传时的 Content-Type。 */
-	compress: { fileId: string; quality: number; minSaving: number; maxBytes: number; maxDiff: number; maxPixels: number; outputMime: "image/jpeg" | "image/webp" } | null;
+	compress: { fileId: string; quality: number; maxBytes: number; maxDiff: number; maxEdge: number; outputMime: "image/webp" } | null;
 	/** 要上传的派生文件：名字 → R2 key */
 	outputs: Partial<Record<OutputName, string>>;
 	info: DeviceJobInfo;
@@ -188,13 +187,11 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 		if (original) {
 			plan.compress = {
 				fileId: original.file_id,
-				quality: COMPRESS_JPEG_QUALITY,
-				minSaving: COMPRESS_MIN_SAVING,
+				quality: COMPRESS_QUALITY,
 				maxBytes: COMPRESS_MAX_BYTES,
 				maxDiff: COMPRESS_MAX_DIFF,
-				// JPEG 的缩小上限；PNG 忽略它并输出同尺寸 WebP
-				maxPixels: original.compress_target ?? 0,
-				outputMime: compressedMime(original.mime),
+				maxEdge: original.max_edge,
+				outputMime: compressedMime(),
 			};
 			plan.outputs.compressed = compressedKey(job, asset.kind);
 		}
@@ -335,9 +332,9 @@ export function precomputedProcessor(env: Env, plan: DevicePlan, results: Device
 			const r = fileId ? results.meta[fileId] : undefined;
 			return r ? done(r) : fail("meta unexpected call or missing result");
 		},
-		async compress(inputKey: string, outputKey: string, maxPixels = 0) {
+		async compress(inputKey: string, outputKey: string, maxEdge = 0) {
 			const p = plan.compress;
-			if (!p || keys.get(p.fileId) !== inputKey || plan.outputs.compressed !== outputKey || (p.maxPixels ?? 0) !== maxPixels) {
+			if (!p || keys.get(p.fileId) !== inputKey || plan.outputs.compressed !== outputKey || (p.maxEdge ?? 0) !== maxEdge) {
 				return fail("compress unexpected call");
 			}
 			const r = results.compress;

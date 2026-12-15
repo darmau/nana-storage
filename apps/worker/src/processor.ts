@@ -1,9 +1,8 @@
 import { DurableObject } from "cloudflare:workers";
 import {
-	COMPRESS_JPEG_QUALITY,
+	COMPRESS_QUALITY,
 	COMPRESS_MAX_BYTES,
 	COMPRESS_MAX_DIFF,
-	COMPRESS_MIN_SAVING,
 	COMPRESS_TIMEOUT_MS,
 	COMPOSE_JPEG_QUALITY,
 	COMPOSE_MAX_EDGE,
@@ -136,7 +135,7 @@ export interface CompressOutput {
 	width?: number | null;
 	height?: number | null;
 	/** width / height 是压缩后的（缩小过分辨率时和原图不同；旧版设备端没有尺寸和 MIME） */
-	out: { sha256: string; size: number; crc32: number; mime?: "image/jpeg" | "image/webp"; width?: number; height?: number } | null;
+	out: { sha256: string; size: number; crc32: number; mime?: "image/webp"; width?: number; height?: number } | null;
 }
 
 /** 拼接 / 切割的一个输入：原件（或只有 RAW 时的 RAW）和照片现在的旋转、裁切。 */
@@ -417,19 +416,18 @@ export class Processor extends DurableObject<Env> {
 	}
 
 	/**
-	 * 原图压缩：容器返回 JSON + 压缩后的 JPEG / WebP，后半段直接流进 R2 的 outputKey（一个新 key，原图不动）。
+	 * 原图压缩：容器返回 JSON + 压缩后的 WebP，后半段直接流进 R2 的 outputKey（一个新 key，原图不动）。
 	 * R2 按容器算的 sha256 校验写入的字节，对不上就写入失败。是否换掉原图由调用方（src/compress.ts）决定。
 	 */
-	async compress(inputKey: string, outputKey: string, maxPixels = 0): Promise<Result<CompressOutput>> {
+	async compress(inputKey: string, outputKey: string, maxEdge = 0): Promise<Result<CompressOutput>> {
 		return this.call(
 			"compress",
 			inputKey,
 			{
-				"x-quality": String(COMPRESS_JPEG_QUALITY),
-				"x-min-saving": String(COMPRESS_MIN_SAVING),
+				"x-quality": String(COMPRESS_QUALITY),
 				"x-max-bytes": String(COMPRESS_MAX_BYTES),
 				"x-max-diff": String(COMPRESS_MAX_DIFF),
-				"x-max-pixels": String(maxPixels),
+				"x-max-edge": String(maxEdge),
 			},
 			COMPRESS_TIMEOUT_MS,
 			async (res) => {
@@ -446,7 +444,7 @@ export class Processor extends DurableObject<Env> {
 				const fixed = new FixedLengthStream(body.out.size);
 				const [, written] = await Promise.all([
 					rest.pipeTo(fixed.writable),
-					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: body.out.mime ?? "image/jpeg" }, sha256: body.out.sha256 }),
+					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: body.out.mime ?? "image/webp" }, sha256: body.out.sha256 }),
 				]);
 				if (written.size !== body.out.size) throw new Error("compress output size mismatch");
 				return { ...body, skipped: null };

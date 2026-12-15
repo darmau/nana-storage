@@ -22,8 +22,8 @@ import { composeTask, compressTask, deriveTask, metaTask, parseCrop, posterTask,
  *   /tasks/transcode  → 非 HEVC 视频转 HEVC：JSON + 紧跟着的 MP4（x-json-length，同 compress），见 lib.mjs 的 transcodeTask。
  *   /tasks/poster     → JSON { in: { sha256, size, crc32 }, out: { sha256, size, crc32, width, height } } + 紧跟着的 JPEG（同 compress）。
  *                       x-at-ms：帧的时间（毫秒）。
- *   /tasks/compress   → JSON { sha256, size, crc32, skipped, out } + 紧跟着的压缩后的 JPEG（x-json-length 是 JSON 的字节数；
- *                       不压缩时只有 JSON）。x-quality、x-min-saving、x-max-bytes、x-max-diff、x-max-pixels（0 不缩小）见 shared 的 COMPRESS_*。
+ *   /tasks/compress   → JSON { sha256, size, crc32, skipped, out } + 紧跟着的压缩后的 WebP（x-json-length 是 JSON 的字节数；
+ *                       不压缩时只有 JSON）。x-quality、x-max-bytes、x-max-diff、x-max-edge（长边上限，0 不缩小）见 shared 的 COMPRESS_*。
  *   /tasks/compose    → JSON { inputs: [{ sha256, size, crc32 }], out: { sha256, size, crc32, width, height } } + 紧跟着的 JPEG（同 compress）。
  *                       请求体是几个原件首尾相接；x-inputs：JSON [{ size, kind: image | raw, rotation, crop: "x,y,w,h" | null }]，
  *                       x-op：JSON { mode: stitch | split, direction, from?, to? }；x-quality、x-max-pixels、x-max-edge 见 shared 的 COMPOSE_*。
@@ -108,10 +108,9 @@ const tasks = {
 		const num = (name) => Number(req.headers[name]);
 		const { body, outPath } = await compressTask(await receive(req, dir), dir, {
 			quality: num("x-quality"),
-			minSaving: num("x-min-saving"),
 			maxBytes: num("x-max-bytes"),
 			maxDiff: num("x-max-diff"),
-			maxPixels: num("x-max-pixels") || 0,
+			maxEdge: num("x-max-edge") || 0,
 		});
 		const head = Buffer.from(JSON.stringify(body));
 		const size = outPath ? (await stat(outPath)).size : 0;

@@ -44,12 +44,12 @@ export async function emptyTrash(qc: QueryClient) {
 	return res;
 }
 
-/** 原图压缩：给选中的照片建任务（服务端每次最多 COMPRESS_BATCH_MAX 张，按批发；maxPixels 是分辨率上限，0 不缩小），返回排上队和跳过的张数。 */
-export async function compressOriginals(qc: QueryClient, ids: string[], maxPixels = 0) {
+/** 原图压缩：给选中的照片建任务（每次最多 COMPRESS_BATCH_MAX 张，按批发；maxEdge 是长边上限，0 不缩小）。 */
+export async function compressOriginals(qc: QueryClient, ids: string[], maxEdge = 0) {
 	let queued = 0;
 	let skipped = 0;
 	for (let i = 0; i < ids.length; i += COMPRESS_BATCH_MAX) {
-		const r = await api<{ queued: number; skipped: number }>("/compress", { method: "POST", json: { ids: ids.slice(i, i + COMPRESS_BATCH_MAX), maxPixels } });
+		const r = await api<{ queued: number; skipped: number }>("/compress", { method: "POST", json: { ids: ids.slice(i, i + COMPRESS_BATCH_MAX), maxEdge } });
 		queued += r.queued;
 		skipped += r.skipped;
 	}

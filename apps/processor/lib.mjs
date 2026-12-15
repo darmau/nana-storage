@@ -41,7 +41,7 @@ import {
  *                       x-timeout-ms：ffmpeg 的硬超时。响应 in 是输入视频的校验和（完整性校验），out 是输出的 sha256 / 大小 / CRC32。
  *   /tasks/poster     → 从视频抽一帧做 Live Photo 封面（posterTask）：JSON 加紧跟着的 JPEG（x-json-length，同 compress）。
  *                       x-at-ms：帧的时间（毫秒）。响应 in 是输入视频的校验和（完整性校验），out 是抽出来的 JPEG。
- *   /tasks/compress   → 原图压缩（compressTask）：JSON 加紧跟着的压缩后的 JPEG / WebP（x-json-length，同 derive 的 stream）。
+ *   /tasks/compress   → 原图压缩（compressTask）：JSON 加紧跟着的压缩后的 WebP（x-json-length，同 derive 的 stream）。
  *   /tasks/compose    → 拼接 / 切割（composeTask）：请求体是几个原件首尾相接（saveInputs），响应同 compress。
  *
  * 每个外部进程都有硬超时（SIGKILL）。临时文件由调用方在任务结束时删除。
@@ -796,20 +796,7 @@ export function parseJpeg(buf) {
 	throw new Error("truncated jpeg");
 }
 
-/** 新编码的文件去掉自己的 APPn / COM 段（libvips 写的 JFIF 头），换上原图的元数据段。 */
-function spliceMeta(original, encoded, meta) {
-	let i = 2;
-	while (i + 3 < encoded.length && encoded[i] === 0xff && isApp(encoded[i + 1])) i += 2 + encoded.readUInt16BE(i + 2);
-	return Buffer.concat([encoded.subarray(0, 2), ...meta, encoded.subarray(i)]);
-}
-
 const isMpf = (seg) => seg[1] === 0xe2 && seg.subarray(4, 8).toString("latin1") === "MPF\0";
-
-/**
- * 只是描述编码方式的段不搬：APP14（Adobe 的颜色变换标志，新编码由 libjpeg 决定）、
- * MPF（指向附图；只有附图全是预览图时才会压缩，预览图随之丢掉，见 onlyPreviewsAfter）
- */
-const keepSegment = (seg) => seg[1] !== 0xee && !isMpf(seg);
 
 /** MPF 里只是预览图的类型：Large Thumbnail（VGA / Full HD）。尼康等相机附在主图后面供机身回放，丢掉不损失任何东西 */
 const MPF_PREVIEW = new Set([0x010001, 0x010002]);
@@ -862,49 +849,10 @@ export function onlyPreviewsAfter(src, parsed) {
 	}
 }
 
-/**
- * 缩小分辨率之后，把 EXIF 子 IFD 里的像素尺寸（PixelXDimension / PixelYDimension）改成新的。
- * 只原地改这两个值（SHORT / LONG，各 1 个），不改结构；不是标准的 EXIF 或解析不了的原样返回。
- */
-export function patchExifSize(seg, width, height) {
-	if (seg[1] !== 0xe1 || seg.subarray(4, 10).toString("latin1") !== "Exif\0\0") return seg;
-	try {
-		const t = Buffer.from(seg);
-		const base = 10;
-		const le = t.toString("latin1", base, base + 2) === "II";
-		const u16 = (o) => (le ? t.readUInt16LE(o) : t.readUInt16BE(o));
-		const u32 = (o) => (le ? t.readUInt32LE(o) : t.readUInt32BE(o));
-		const entries = (offset, fn) => {
-			const p = base + offset;
-			if (!offset || p + 2 > t.length) return;
-			const n = u16(p);
-			for (let i = 0; i < n; i++) {
-				const e = p + 2 + i * 12;
-				if (e + 12 > t.length) return;
-				fn(e, u16(e), u16(e + 2), u32(e + 4));
-			}
-		};
-		let sub = 0;
-		entries(u32(base + 4), (e, tag, _type, count) => {
-			if (tag === 0x8769 && count === 1) sub = u32(e + 8);
-		});
-		entries(sub, (e, tag, type, count) => {
-			const v = tag === 0xa002 ? width : tag === 0xa003 ? height : null;
-			if (v === null || count !== 1) return;
-			// 值放在条目的最后 4 个字节里，SHORT 靠左
-			if (type === 3 && v <= 0xffff) le ? t.writeUInt16LE(v, e + 8) : t.writeUInt16BE(v, e + 8);
-			else if (type === 4) le ? t.writeUInt32LE(v, e + 8) : t.writeUInt32BE(v, e + 8);
-		});
-		return t;
-	} catch {
-		return seg;
-	}
-}
-
-/** 缩小到不超过 maxPixels 的尺寸（按比例，向下取整）；不用缩小时返回 null。 */
-export function downscaleSize(width, height, maxPixels) {
-	if (!(maxPixels > 0) || width * height <= maxPixels) return null;
-	const s = Math.sqrt(maxPixels / (width * height));
+/** 长边超过 maxEdge 才等比例缩小（向下取整）；不需要缩小或会放大时返回 null。 */
+export function downscaleSize(width, height, maxEdge) {
+	if (!(maxEdge > 0) || Math.max(width, height) <= maxEdge) return null;
+	const s = maxEdge / Math.max(width, height);
 	return { width: Math.max(1, Math.floor(width * s)), height: Math.max(1, Math.floor(height * s)) };
 }
 
@@ -928,7 +876,7 @@ export function parsePng(buf) {
 	return { width, height, animated };
 }
 
-/** 压缩前后必须一样的元数据（exiftool -n 的字段名）。段是原样搬过去的，这里只是确认一遍 */
+/** 压缩前后必须一样的关键元数据（exiftool -n 的字段名）；完整元数据由 -TagsFromFile -all:all 复制。 */
 const COMPRESS_SAME_TAGS = ["DateTimeOriginal", "SubSecTimeOriginal", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude", "Orientation", "Make", "Model", "ContentIdentifier"];
 
 async function vipsNumber(args) {
@@ -966,118 +914,95 @@ async function verifySimilar(inputPath, outPath, width, height, maxDiff, dir) {
 }
 
 /**
- * 原图压缩：JPEG 原件按 quality 重新编码，元数据段原样保留（见 shared 的 COMPRESS_JPEG_QUALITY）；
- * PNG 转成同尺寸 WebP，保留透明通道和 libvips 能写回的元数据，maxPixels 对 PNG 不生效。
- * JPEG 在 maxPixels > 0 且原图超过它时顺便按比例缩小到不超过它（shared 的 COMPRESS_TARGET_PIXELS），EXIF 里的像素尺寸改成新的；
- * 否则像素尺寸不变。尺寸都是文件里存的方向（没按 Orientation 转）。
+ * 原图压缩：JPEG / PNG / 已处理过的 WebP 一律编码成 quality 对应的有损 WebP，不因为节省不足而跳过。
+ * 编码时去掉元数据，再用 exiftool 从原文件复制 EXIF（含 MakerNote）、XMP、ICC、IPTC 等所有可写元数据；
+ * 缩小时同步改 EXIF 的 PixelX/YDimension。透明通道保留。maxEdge 是长边上限，只有超过才缩小，绝不放大。
+ * 尺寸都是文件里存的方向（没按 Orientation 转）。
  * 返回 { body, outPath }。body：{ sha256, size, crc32（输入的）, width, height（原图的）, skipped,
  *   out: { sha256, size, crc32, mime, width, height } | null }。
- * 不压缩时 outPath 为 null，skipped 是原因（Worker 记成“不值得压缩”，以后不再列出）：
- *   not-jpeg      不是 PNG，也不是 8 位 Huffman 编码的 JPEG（无损 / 算术编码 / 12 位）
+ * 不能安全处理时 outPath 为 null，skipped 是原因（原图不动）：
+ *   not-jpeg      不是 PNG / WebP，也不是 8 位 Huffman 编码的 JPEG（无损 / 算术编码 / 12 位）
  *   colourspace   JPEG 不是 1 或 3 个通道（CMYK 之类）
  *   extra-data    JPEG 主图后面还有数据（HDR 增益图、景深图、动态照片的视频……），重新编码会丢掉。
  *                 只有 MPF 预览图（尼康等相机的机身回放用图）的不算，照常压缩、丢掉预览图
- *   animated      动态 PNG，不能只保留第一帧
+ *   animated      动态 PNG / WebP，不能只保留第一帧
  *   too-large     超过 maxBytes
- *   not-smaller   省不到 minSaving
- * 压缩后校验：能完整解码、尺寸一致、缩小后逐像素平均差值不超过 maxDiff；JPEG 还检查通道和关键元数据。
+ *   webp-size     长边超过 WebP 的 16383 上限；指定更小的 maxEdge 后可以处理
+ * 压缩后校验：WebP 文件头、完整解码、精确尺寸、缩小后逐像素平均差值；JPEG 还检查关键元数据。
  * 任何一项不对就抛错（任务失败，原图不动）。
  */
-export async function compressTask(input, dir, { quality, minSaving, maxBytes, maxDiff, maxPixels = 0, onStep = () => {} }) {
+export async function compressTask(input, dir, { quality, maxBytes, maxDiff, maxEdge = 0, onStep = () => {} }) {
 	if (!Number.isInteger(quality) || quality < 50 || quality > 100) throw new Error("bad quality");
-	if (!Number.isFinite(maxPixels) || maxPixels < 0) throw new Error("bad max pixels");
+	if (!Number.isInteger(maxEdge) || maxEdge < 0 || maxEdge > 16_383) throw new Error("bad max edge");
 	let base = { sha256: input.sha256, size: input.size, crc32: input.crc32, width: null, height: null };
 	const skip = (skipped) => ({ body: { ...base, skipped, out: null }, outPath: null });
 	if (input.size > maxBytes) return skip("too-large");
 	onStep("decode");
 	const src = await readFile(input.path);
 	const png = parsePng(src);
+	let parsed = null;
+	let width;
+	let height;
 	if (png) {
-		base = { ...base, width: png.width, height: png.height };
+		({ width, height } = png);
 		if (png.animated) return skip("animated");
-		onStep("encode");
-		const outPath = join(dir, "compressed.webp");
-		await run("vips", ["copy", input.path, `${outPath}[Q=${quality},keep=all]`], { timeoutMs: 150_000 });
-		const out = await readFile(outPath);
-		if (out.length > input.size * (1 - minSaving)) return skip("not-smaller");
-
-		onStep("verify");
-		if (out.toString("ascii", 0, 4) !== "RIFF" || out.toString("ascii", 8, 12) !== "WEBP") throw new Error("PNG compression did not produce WebP");
-		if ((await header(outPath, "width")) !== png.width || (await header(outPath, "height")) !== png.height) {
-			throw new Error("compressed image does not match the original");
+	} else if (src.toString("ascii", 0, 4) === "RIFF" && src.toString("ascii", 8, 12) === "WEBP") {
+		[width, height] = await Promise.all([header(input.path, "width"), header(input.path, "height")]);
+		if ((await header(input.path, "n-pages").catch(() => 1)) > 1) return skip("animated");
+	} else {
+		try {
+			parsed = parseJpeg(src);
+		} catch {
+			return skip("not-jpeg");
 		}
-		// 完整解码和像素比对会同时检查透明通道，避免 WebP 转换把透明区域变成纯色。
-		await run("vips", ["avg", `${outPath}[fail_on=warning]`], { timeoutMs: 120_000 });
-		await verifySimilar(input.path, outPath, png.width, png.height, maxDiff, dir);
-		return {
-			body: {
-				...base,
-				skipped: null,
-				out: { sha256: createHash("sha256").update(out).digest("hex"), size: out.length, crc32: crc32(out) >>> 0, mime: "image/webp", width: png.width, height: png.height },
-			},
-			outPath,
-		};
+		const { sof } = parsed;
+		if (!sof || !PLAIN_SOF.has(sof.marker) || sof.precision !== 8) return skip("not-jpeg");
+		({ width, height } = sof);
+		if (sof.components.length !== 1 && sof.components.length !== 3) return skip("colourspace");
+		// 后面只有 MPF 预览图的照常压缩，预览图丢掉（MPF 段也不复制）
+		if (src.subarray(parsed.end).some((b) => b !== 0 && b !== 0xff) && !onlyPreviewsAfter(src, parsed)) return skip("extra-data");
 	}
-
-	let parsed;
-	try {
-		parsed = parseJpeg(src);
-	} catch {
-		return skip("not-jpeg");
-	}
-	const { sof } = parsed;
-	if (!sof || !PLAIN_SOF.has(sof.marker) || sof.precision !== 8) return skip("not-jpeg");
-	base = { ...base, width: sof.width, height: sof.height };
-	if (sof.components.length !== 1 && sof.components.length !== 3) return skip("colourspace");
-	// 后面只有 MPF 预览图的照常压缩，预览图丢掉（MPF 段也不搬）
-	if (src.subarray(parsed.end).some((b) => b !== 0 && b !== 0xff) && !onlyPreviewsAfter(src, parsed)) return skip("extra-data");
+	base = { ...base, width, height };
+	const size = downscaleSize(width, height, maxEdge);
+	if (Math.max(width, height) > 16_383 && !size) return skip("webp-size");
+	const target = size ?? { width, height };
 
 	onStep("encode");
-	const y = sof.components[0];
-	// 原图是 4:2:0 的保持 4:2:0；4:4:4、4:2:2 和灰度不抽样（libjpeg 只支持这两种），体积大一点但不损失色度
-	const subsample = sof.components.length === 3 && y.h === 2 && y.v === 2 ? "on" : "off";
-	const encoded = join(dir, "encoded.jpg");
-	const opts = [`Q=${quality}`, "optimize_coding", "keep=none", `subsample_mode=${subsample}`, ...(sof.marker === 0xc2 ? ["interlace"] : [])];
-	const size = downscaleSize(sof.width, sof.height, maxPixels);
-	const target = size ?? { width: sof.width, height: sof.height };
+	const outPath = join(dir, "compressed.webp");
+	const opts = `Q=${quality},keep=none`;
 	if (size) {
-		// 精确的目标尺寸（--size force，长宽比的误差不到 1 像素）；不按 Orientation 转，和原图同一个方向，方向标签照搬
-		await run(
-			"vips",
-			["thumbnail", input.path, `${encoded}[${opts.join(",")}]`, String(size.width), "--height", String(size.height), "--size", "force", "--no-rotate"],
-			{ timeoutMs: 150_000 },
-		);
+		// 精确的目标尺寸（--size force，长宽比的误差不到 1 像素）；不按 Orientation 转，方向标签原样复制
+		await run("vips", ["thumbnail", input.path, `${outPath}[${opts}]`, String(size.width), "--height", String(size.height), "--size", "force", "--no-rotate"], {
+			timeoutMs: 150_000,
+		});
 	} else {
-		await run("vips", ["copy", input.path, `${encoded}[${opts.join(",")}]`], { timeoutMs: 150_000 });
+		await run("vips", ["copy", input.path, `${outPath}[${opts}]`], { timeoutMs: 150_000 });
 	}
-	const meta = parsed.meta.filter(keepSegment).map((seg) => (size ? patchExifSize(seg, size.width, size.height) : seg));
-	const out = spliceMeta(src, await readFile(encoded), meta);
-	if (out.length > input.size * (1 - minSaving)) return skip("not-smaller");
+	const copyMeta = ["-overwrite_original", "-TagsFromFile", input.path, "-all:all", "-icc_profile"];
+	if (size) copyMeta.push("-n", `-EXIF:ExifImageWidth=${size.width}`, `-EXIF:ExifImageHeight=${size.height}`);
+	copyMeta.push(outPath);
+	await run("exiftool", copyMeta, { timeoutMs: 60_000 });
+	const out = await readFile(outPath);
 
 	onStep("verify");
-	const outPath = join(dir, "compressed.jpg");
-	await writeBuffer(outPath, out);
-	const check = parseJpeg(out);
-	if (
-		check.end !== out.length ||
-		check.sof?.width !== target.width ||
-		check.sof?.height !== target.height ||
-		check.sof?.components.length !== sof.components.length
-	) {
-		throw new Error("compressed image does not match the original");
+	if (out.toString("ascii", 0, 4) !== "RIFF" || out.toString("ascii", 8, 12) !== "WEBP") throw new Error("compression did not produce WebP");
+	if ((await header(outPath, "width")) !== target.width || (await header(outPath, "height")) !== target.height) {
+		throw new Error("compressed image does not match the target dimensions");
 	}
-	// 完整解码一遍（截断、损坏的数据会报错）
+	// 完整解码和像素比对会同时检查透明通道，避免 WebP 转换把透明区域变成纯色。
 	await run("vips", ["avg", `${outPath}[fail_on=warning]`], { timeoutMs: 120_000 });
-	await verifySimilar(input.path, outPath, sof.width, sof.height, maxDiff, dir);
-	const [before, after] = await Promise.all([exif(input.path), exif(outPath)]);
-	const changed = COMPRESS_SAME_TAGS.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
-	if (changed.length) throw new Error(`metadata changed: ${changed.join(", ")}`);
+	await verifySimilar(input.path, outPath, width, height, maxDiff, dir);
+	if (parsed) {
+		const [before, after] = await Promise.all([exif(input.path), exif(outPath)]);
+		const changed = COMPRESS_SAME_TAGS.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
+		if (changed.length) throw new Error(`metadata changed: ${changed.join(", ")}`);
+	}
 
 	return {
 		body: {
 			...base,
 			skipped: null,
-			out: { sha256: createHash("sha256").update(out).digest("hex"), size: out.length, crc32: crc32(out) >>> 0, mime: "image/jpeg", ...target },
+			out: { sha256: createHash("sha256").update(out).digest("hex"), size: out.length, crc32: crc32(out) >>> 0, mime: "image/webp", ...target },
 		},
 		outPath,
 	};

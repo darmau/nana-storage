@@ -299,7 +299,7 @@ describe("device jobs", () => {
 		await seed("C1", { job: "compress", status: "ready" });
 		await seed("C2", { job: "compress", status: "ready", sha: "c".repeat(64) });
 		const plans = (await call("POST", "/device/claim", { name: "mac", max: 2 })).json.jobs;
-		expect(plans[0]).toMatchObject({ derive: null, compress: { fileId: "f-C1", quality: 90 }, inputs: [{ fileId: "f-C1" }] });
+		expect(plans[0]).toMatchObject({ derive: null, compress: { fileId: "f-C1", quality: 92, maxEdge: 0, outputMime: "image/webp" }, inputs: [{ fileId: "f-C1" }] });
 		const key = plans[0].outputs.compressed;
 		expect(key).toBe("oa/C1/c-J-C1-1");
 		for (const plan of plans) {
@@ -319,7 +319,7 @@ describe("device jobs", () => {
 		expect(await env.PHOTOS.head("o/C1/f")).toBeNull();
 	});
 
-	it("uploads PNG compression results as same-size WebP", async () => {
+	it("uploads PNG compression results as WebP", async () => {
 		const small = new Uint8Array([9, 8, 7]);
 		const smallSha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", small))].map((b) => b.toString(16).padStart(2, "0")).join("");
 		await seed("C3", { job: "compress", status: "ready", mime: "image/png" });
