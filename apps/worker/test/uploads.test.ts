@@ -28,8 +28,8 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 	return { status: res.status, json: (await res.json()) as T };
 }
 
-async function putPart(uploadId: string, data: Uint8Array) {
-	const res = await SELF.fetch(`http://example.com/api/uploads/${uploadId}/parts/1`, {
+async function putPart(uploadId: string, data: Uint8Array, n = 1) {
+	const res = await SELF.fetch(`http://example.com/api/uploads/${uploadId}/parts/${n}`, {
 		method: "PUT",
 		headers: await authHeaders({ Origin: "http://example.com", "X-Requested-With": "nana" }),
 		body: data,
@@ -121,6 +121,30 @@ describe("uploads", () => {
 
 		const done = await call("POST", `/uploads/${u.uploadId}/complete`, { parts: [part] });
 		expect(done.status).toBe(200);
+		expect(await counts()).toEqual({ assets: ["pending"], jobs: [{ kind: "process", status: "pending" }], uploads: 0 });
+	});
+});
+
+
+describe("upload part negotiation", () => {
+	it("accepts a device 5 MiB plan without changing the default browser plan", async () => {
+		const size = 5 * 1024 ** 2 + JPEG.length;
+		const data = new Uint8Array(size).fill(1);
+		data.set(JPEG);
+		const created = await call("POST", "/uploads", {
+			kind: "photo",
+			partSize: 5 * 1024 ** 2,
+			files: [{ role: "original", name: "small-parts.jpg", size, sha256: sha("9") }],
+		});
+		expect(created.status).toBe(201);
+		expect(created.json.partSize).toBe(5 * 1024 ** 2);
+		expect(created.json.uploads[0].parts).toBe(2);
+
+		const [u] = created.json.uploads;
+		const first = await putPart(u.uploadId, data.slice(0, 5 * 1024 ** 2));
+		const second = await putPart(u.uploadId, data.slice(5 * 1024 ** 2), 2);
+		const done = await call("POST", `/uploads/${u.uploadId}/complete`, { parts: [first, second] });
+		expect(done).toEqual({ status: 200, json: { assetId: created.json.assetId, status: "pending" } });
 		expect(await counts()).toEqual({ assets: ["pending"], jobs: [{ kind: "process", status: "pending" }], uploads: 0 });
 	});
 });

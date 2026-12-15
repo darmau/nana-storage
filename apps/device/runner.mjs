@@ -1,11 +1,12 @@
 import { createReadStream } from "node:fs";
-import { mkdir, mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { compressTask, deriveTask, metaTask, saveInput, transcodeTask } from "../processor/lib.mjs";
 import { isHevcVideo } from "../../packages/shared/src/video.ts";
 import { ApiError } from "./client.mjs";
+import { uploadResult } from "./result-upload.mjs";
 
 /**
  * progress：界面用的进度（main.mjs 的任务条目），这里只往上写字段：
@@ -23,8 +24,6 @@ import { ApiError } from "./client.mjs";
  * 临时文件放在系统临时目录，结束就删；日志只记 ID。
  */
 
-/** 单次 PUT 的上限，和服务端 SINGLE_PUT_MAX 一致；更大的走分块上传。 */
-const SINGLE_PUT_MAX = 80 * 1024 ** 2;
 /** 设备端比容器快得多，给转码留足时间（5 分钟以内的视频）。 */
 const TRANSCODE_TIMEOUT_MS = 30 * 60_000;
 
@@ -99,9 +98,9 @@ export async function runJob(api, plan, progress = {}, local = null) {
 			results.derive = r.body;
 			if (r.thumbPath) {
 				onStage("upload");
-				await upload(call, base, q, "thumb", plan.outputs.thumb, r.thumbPath);
-				await upload(call, base, q, "preview", plan.outputs.preview, r.previewPath);
-				if (plan.outputs.base && r.basePath) await upload(call, base, q, "base", plan.outputs.base, r.basePath);
+				await uploadResult(call, base, q, "thumb", plan.outputs.thumb, r.thumbPath);
+				await uploadResult(call, base, q, "preview", plan.outputs.preview, r.previewPath);
+				if (plan.outputs.base && r.basePath) await uploadResult(call, base, q, "base", plan.outputs.base, r.basePath);
 			}
 		}
 		for (const id of plan.meta) {
@@ -124,7 +123,7 @@ export async function runJob(api, plan, progress = {}, local = null) {
 			results.compress = r.body;
 			if (r.outPath) {
 				onStage("upload");
-				await upload(call, base, q, "compressed", plan.outputs.compressed, r.outPath);
+				await uploadResult(call, base, q, "compressed", plan.outputs.compressed, r.outPath);
 			}
 		}
 
@@ -197,35 +196,6 @@ async function transcode(call, base, q, plan, inputs, results, dir, onStage) {
 		return null;
 	}
 	onStage("upload");
-	await upload(call, base, q, "hevc", plan.outputs.hevc, r.outPath);
+	await uploadResult(call, base, q, "hevc", plan.outputs.hevc, r.outPath);
 	return r.body;
-}
-
-async function upload(call, base, q, name, key, path) {
-	const out = `${base}/out/${name}`;
-	const k = `${q}&key=${encodeURIComponent(key)}`;
-	const { size } = await stat(path);
-	if (size <= SINGLE_PUT_MAX) {
-		await call(`${out}?${k}`, { method: "PUT", body: await readFile(path), headers: { "content-type": "application/octet-stream" } });
-		return;
-	}
-	const { uploadId, partBytes } = await call(`${out}/mpu?${k}`, { method: "POST", json: { size } });
-	const parts = [];
-	const file = await open(path);
-	try {
-		for (let n = 1, offset = 0; offset < size; n++, offset += partBytes) {
-			const buf = Buffer.alloc(Math.min(partBytes, size - offset));
-			await file.read(buf, 0, buf.length, offset);
-			parts.push(
-				await call(`${out}/mpu/${encodeURIComponent(uploadId)}/${n}?${k}`, {
-					method: "PUT",
-					body: buf,
-					headers: { "content-type": "application/octet-stream" },
-				}),
-			);
-		}
-	} finally {
-		await file.close();
-	}
-	await call(`${out}/mpu/${encodeURIComponent(uploadId)}/complete?${k}`, { method: "POST", json: { parts } });
 }

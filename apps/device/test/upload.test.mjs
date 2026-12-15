@@ -72,6 +72,7 @@ test("groups a Live Photo, uploads in parts with the same protocol as the browse
 
 	const create = api.calls.find((c) => c.path === "/uploads");
 	assert.equal(create.json.kind, "live");
+	assert.equal(create.json.partSize, 5 * 1024 ** 2);
 	assert.equal(create.json.folderId, "F1");
 	assert.equal(create.json.clientTzOffsetMin, 480);
 	assert.deepEqual(
@@ -234,4 +235,33 @@ test("reports files the page can no longer send after it was closed, and cancels
 	assert.equal(s.failed.length, 0, "cancelled items aren't listed as failures");
 	assert.equal(u.clear(), true);
 	assert.equal(u.summary().total, 0);
+});
+
+
+test("cancel aborts an in-flight upload and releases its staging file", async () => {
+	const base = fakeApi();
+	const api = {
+		calls: base.calls,
+		request(path, opts) {
+			if (path.includes("/parts/")) {
+				if (opts.signal.aborted) return Promise.reject(new Error("cancelled"));
+				return new Promise((_, reject) => {
+					opts.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+				});
+			}
+			return base.request(path, opts);
+		},
+	};
+	const { u, dir } = await setup({ api });
+	const files = [file("h.jpg", "jpeg")];
+	const { first } = u.start({ session: "s", files });
+	await sendAll(u, "s", files, first);
+	for (let i = 0; i < 100 && !u.items[0].controller; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+	await u.cancel();
+	await settle(u);
+	assert.equal(u.summary().counts.uploading, 0);
+	assert.equal(u.summary().counts.failed, 1);
+	assert.equal(u.items[0].error, "cancelled");
+	assert.equal(u.summary().stagedBytes, 0);
+	assert.deepEqual(await readdir(dir), []);
 });

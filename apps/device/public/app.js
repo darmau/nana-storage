@@ -559,7 +559,7 @@ function renderUpload(s, leased) {
 	const alert = u.stopped === "guard tripped" ? T.upload.stoppedGuard : u.stopped === "login" ? T.upload.stoppedLogin : u.orphaned ? T.upload.orphaned(fmtNum(u.orphaned)) : "";
 	$("up-alert").hidden = !alert;
 	$("up-alert").textContent = alert;
-	$("up-cancel").hidden = c.waiting + c.staged === 0;
+	$("up-cancel").hidden = active === 0;
 	$("up-resume").hidden = !u.stopped && u.failed.length === 0;
 	$("up-clear").hidden = active > 0;
 

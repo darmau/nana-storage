@@ -23,6 +23,7 @@ type Bindings = { Bindings: Env };
 export const uploads = new Hono<Bindings>();
 
 const MAX_FILE_BYTES = 50 * 1024 ** 3;
+const MIN_UPLOAD_PART_BYTES = 5 * 1024 ** 2; // R2 非末尾分块的最小值
 const SHA = z.string().regex(/^[0-9a-f]{64}$/);
 
 const FileSpec = z.object({
@@ -39,9 +40,13 @@ const CreateBody = z
 		folderPath: z.string().max(4096).optional(),
 		clientMtime: z.number().int().nonnegative().nullable().optional(),
 		clientTzOffsetMin: z.number().int().min(-14 * 60).max(14 * 60).nullable().optional(),
+		// 低带宽设备可请求 5 MiB；网页和旧客户端仍使用默认的 20 MiB。
+		partSize: z.union([z.literal(MIN_UPLOAD_PART_BYTES), z.literal(UPLOAD_PART_BYTES)]).optional(),
 		files: z.array(FileSpec).min(1).max(3),
 	})
 	.superRefine((b, ctx) => {
+		if (b.partSize === MIN_UPLOAD_PART_BYTES && b.files.some((f) => f.size > MIN_UPLOAD_PART_BYTES * 10_000))
+			ctx.addIssue({ code: "custom", message: "too many parts" });
 		const roles = b.files.map((f) => f.role).sort().join(",");
 		const allowed: Record<string, string[]> = {
 			photo: ["original", "raw", "original,raw"],
@@ -73,9 +78,7 @@ interface UploadRow {
 	original_name: string | null;
 }
 
-const partCount = (size: number) => Math.ceil(size / UPLOAD_PART_BYTES);
-const expectedPartSize = (size: number, n: number) =>
-	n < partCount(size) ? UPLOAD_PART_BYTES : size - (partCount(size) - 1) * UPLOAD_PART_BYTES;
+const partCount = (size: number, partSize = UPLOAD_PART_BYTES) => Math.ceil(size / partSize);
 
 /** 开始上传超过这个时间还没传完，认为上传中断了（文件夹页面据此提示，重新上传时据此替换）。 */
 export const UPLOAD_ABANDONED_MS = 3600_000;
@@ -178,8 +181,9 @@ uploads.post("/", async (c) => {
 		await Promise.all(rows.map((r) => r.mpu.abort().catch(() => {})));
 		throw e;
 	}
-	const created = rows.map(({ f, uploadId }) => ({ uploadId, role: f.role, parts: partCount(f.size) }));
-	return c.json({ assetId, partSize: UPLOAD_PART_BYTES, uploads: created }, 201);
+	const partSize = body.partSize ?? UPLOAD_PART_BYTES;
+	const created = rows.map(({ f, uploadId }) => ({ uploadId, role: f.role, parts: partCount(f.size, partSize) }));
+	return c.json({ assetId, partSize, uploads: created }, 201);
 });
 
 async function loadUpload(env: Env, id: string) {
@@ -191,13 +195,13 @@ uploads.put("/:id/parts/:n", async (c) => {
 	const up = await loadUpload(env, c.req.param("id"));
 	if (!up) return c.json({ error: "upload not found" }, 404);
 	const n = Number(c.req.param("n"));
-	if (!Number.isInteger(n) || n < 1 || n > partCount(up.size)) return c.json({ error: "bad part number" }, 400);
+	// 创建时不把分块大小写进数据库：允许 5 / 20 MiB 两种计划，最终由 R2 和总大小校验完整性。
+	if (!Number.isInteger(n) || n < 1 || n > partCount(up.size, MIN_UPLOAD_PART_BYTES)) return c.json({ error: "bad part number" }, 400);
 
-	const expected = expectedPartSize(up.size, n);
 	const declared = Number(c.req.header("content-length"));
-	if (declared !== expected) return c.json({ error: `part ${n} must be ${expected} bytes` }, 400);
+	if (!Number.isInteger(declared) || declared <= 0 || declared > UPLOAD_PART_BYTES) return c.json({ error: "bad length" }, 400);
 	const data = new Uint8Array(await c.req.arrayBuffer());
-	if (data.byteLength !== expected) return c.json({ error: "size mismatch" }, 400);
+	if (data.byteLength !== declared) return c.json({ error: "size mismatch" }, 400);
 
 	if (n === 1) {
 		const kind = (await env.DB.prepare("SELECT kind FROM assets WHERE id = ?").bind(up.asset_id).first<{ kind: string }>())
@@ -222,9 +226,8 @@ uploads.post("/:id/complete", async (c) => {
 	if (!up) return c.json({ error: "upload not found" }, 404);
 	if (up.mime === "application/octet-stream") return c.json({ error: "first part missing" }, 400);
 	const { parts } = z
-		.object({ parts: z.array(z.object({ partNumber: z.number().int().positive(), etag: z.string().max(256) })).max(10_000) })
+		.object({ parts: z.array(z.object({ partNumber: z.number().int().positive(), etag: z.string().max(256) })).min(1).max(10_000) })
 		.parse(await c.req.json());
-	if (parts.length !== partCount(up.size)) return c.json({ error: "missing parts" }, 400);
 
 	const mpu = env.PHOTOS.resumeMultipartUpload(up.r2_key, up.r2_upload_id);
 	const object = await mpu.complete(parts.sort((a, b) => a.partNumber - b.partNumber)).catch(async (e) => {

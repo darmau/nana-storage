@@ -26,8 +26,12 @@ import { ApiError, AuthError } from "./client.mjs";
 
 export const STAGE_MAX_BYTES = 4 * 1024 ** 3;
 export const STAGE_MAX_GROUPS = 32;
-/** 同时往服务器上传几个条目（每个条目的分块按顺序传），和网页上传相同。每个条目最多占一个分块的内存（20 MB）。 */
+/** 六个条目并行准备和上传；真正的二进制 PUT 由 Api 在全部任务间限制为六路。 */
 const UPLOAD_CONCURRENCY = 6;
+/** R2 非末尾分块的最小值；服务端接受协商后，用这个替代默认的 20 MiB。 */
+const UPLOAD_PART_BYTES = 5 * 1024 ** 2;
+const DEFAULT_UPLOAD_PART_BYTES = 20 * 1024 ** 2;
+const R2_MAX_PARTS = 10_000;
 /** 浏览器推文件时连续这么久收不到数据就放弃这次（NAS / 网络盘卡住），文件退回等待。 */
 export const RECEIVE_IDLE_MS = 60_000;
 /** 每个文件最多接收几次（浏览器读不出来、大小不对）。 */
@@ -244,9 +248,11 @@ export class Uploads {
 			this.uploading++;
 			item.status = "uploading";
 			item.updatedAt = this.now();
+			item.controller = new AbortController();
 			this.#upload(item)
 				.catch((e) => this.#uploadError(item, e))
 				.finally(() => {
+					delete item.controller;
 					this.uploading--;
 					this.#pump();
 				});
@@ -256,17 +262,22 @@ export class Uploads {
 	async #upload(item) {
 		const api = this.getApi();
 		if (!api) throw new AuthError("login required");
+		const signal = item.controller.signal;
 		const primary = item.files[0].entry;
+		// 5 MiB × 10000 是 R2 单文件分块数上限；极大的视频仍用 20 MiB。
+		const partSize = item.files.every((f) => f.entry.size <= UPLOAD_PART_BYTES * R2_MAX_PARTS) ? UPLOAD_PART_BYTES : DEFAULT_UPLOAD_PART_BYTES;
 		let created;
 		try {
 			created = await api.request("/uploads", {
 				method: "POST",
+				signal,
 				json: {
 					kind: item.kind,
 					folderId: item.folderId,
 					folderPath: item.folderPath || undefined,
 					clientMtime: primary.lastModified || null,
 					clientTzOffsetMin: item.tzOffsetMin,
+					partSize,
 					files: item.files.map((f) => ({ role: f.role, name: f.entry.name, size: f.entry.size, sha256: f.entry.sha256 })),
 				},
 			});
@@ -294,6 +305,7 @@ export class Uploads {
 						parts.push(
 							await api.request(`/uploads/${encodeURIComponent(u.uploadId)}/parts/${n}`, {
 								method: "PUT",
+								signal,
 								body: buf,
 								headers: { "content-type": "application/octet-stream" },
 							}),
@@ -303,7 +315,7 @@ export class Uploads {
 				} finally {
 					await file.close();
 				}
-				await api.request(`/uploads/${encodeURIComponent(u.uploadId)}/complete`, { method: "POST", json: { parts } });
+				await api.request(`/uploads/${encodeURIComponent(u.uploadId)}/complete`, { method: "POST", signal, json: { parts } });
 				finished.add(u.uploadId);
 			}
 		} catch (e) {
@@ -324,6 +336,11 @@ export class Uploads {
 	}
 
 	async #uploadError(item, e) {
+		if (item.controller?.signal.aborted || e?.message === "cancelled") {
+			this.#fail(item, "cancelled");
+			await this.#drop(item);
+			return;
+		}
 		if (e instanceof AuthError) this.stopped = "login";
 		else if (e instanceof ApiError && e.status === 503 && e.code === "guard tripped") this.stopped = "guard tripped";
 		if (this.stopped) {
@@ -410,9 +427,13 @@ export class Uploads {
 
 	// ---- 用户操作
 
-	/** 取消所有还没上传完的条目（正在上传的那几个传完为止）。 */
+	/** 取消所有还没上传完的条目；正在等待或发送的请求也会立即中止。 */
 	async cancel() {
 		for (const item of this.items) {
+			if (item.status === "uploading") {
+				item.controller?.abort();
+				continue;
+			}
 			if (item.status !== "waiting" && item.status !== "staged") continue;
 			this.#fail(item, "cancelled");
 			await this.#drop(item);

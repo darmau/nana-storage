@@ -123,20 +123,70 @@ export class Auth {
 
 const RETRY_STATUS = new Set([429, 500, 502, 503, 504]);
 const RETRIES = 5;
+const UPLOAD_TIMEOUT_MS = 120_000;
+const UPLOAD_CONCURRENCY = 6;
+
+/** 原图和处理结果共享分块并发额度；低带宽仍受单块大小限制，正常网络不必逐块等待。 */
+class UploadGate {
+	constructor(limit) {
+		this.limit = limit;
+		this.active = 0;
+		this.queue = [];
+	}
+
+	async run(fn, signal) {
+		if (signal?.aborted) throw new Error("cancelled");
+		if (this.active >= this.limit) {
+			await new Promise((resolve, reject) => {
+				const entry = {
+					resolve: () => {
+						signal?.removeEventListener("abort", entry.abort);
+						resolve();
+					},
+					abort: () => {
+						this.queue.splice(this.queue.indexOf(entry), 1);
+						reject(new Error("cancelled"));
+					},
+				};
+				this.queue.push(entry);
+				signal?.addEventListener("abort", entry.abort, { once: true });
+			});
+		} else this.active++;
+		try {
+			return await fn();
+		} finally {
+			this.active--;
+			while (this.queue.length && this.active < this.limit) {
+				const entry = this.queue.shift();
+				this.active++;
+				entry.resolve();
+			}
+		}
+	}
+}
 
 export class Api {
-	constructor(site, auth) {
+	constructor(site, auth, uploadConcurrency = UPLOAD_CONCURRENCY) {
 		this.site = site;
 		this.auth = auth;
 		this.bookmark = null; // D1 会话书签：读到自己刚写的数据
+		this.uploadGate = new UploadGate(uploadConcurrency);
+	}
+
+	request(path, options = {}) {
+		// PUT 可能来自多个处理任务和原图上传；只限制二进制并发，不阻塞查询、认领和 JSON 请求。
+		if ((options.method ?? "GET") === "PUT" && options.body !== undefined)
+			return this.uploadGate.run(() => this.#request(path, options), options.signal);
+		return this.#request(path, options);
 	}
 
 	/**
 	 * 请求 /api{path}。body 只能是 JSON 或 Buffer（可以重试）。
 	 * 429 和 5xx、网络错误按 1/2/4/8/16 秒退避重试，最多 RETRIES 次。stream: true 时返回 Response（调用方读 body）。
 	 */
-	async request(path, { method = "GET", json, body, headers = {}, stream = false } = {}) {
+	async #request(path, { method = "GET", json, body, headers = {}, stream = false, signal } = {}) {
 		for (let attempt = 0; ; attempt++) {
+			if (signal?.aborted) throw new Error("cancelled");
 			const token = await this.auth.getToken();
 			if (token === null) throw new AuthError("login required");
 			const h = { ...headers };
@@ -154,13 +204,18 @@ export class Api {
 			let res;
 			try {
 				const url = `${this.site}/api${path}`;
-				res = stream && method === "GET" ? await streamGet(url, h) : await fetch(url, { method, headers: h, body: payload, redirect: "manual" });
+				if (method === "PUT" && body !== undefined) res = await bufferPut(url, h, payload, signal);
+				else res = stream && method === "GET" ? await streamGet(url, h) : await fetch(url, { method, headers: h, body: payload, redirect: "manual", signal });
 			} catch (e) {
+				if (signal?.aborted) throw new Error("cancelled", { cause: e });
 				if (attempt < RETRIES) {
 					await sleep(1000 * 2 ** attempt);
 					continue;
 				}
-				throw e;
+				// undici 的 message 只有 fetch failed，真正原因通常在 cause.code / cause.message。
+				const detail = [...new Set([e?.message, e?.cause?.code, e?.cause?.message].filter(Boolean))].join(": ");
+				console.warn(JSON.stringify({ event: "device_request_failed", method, path: path.split("?")[0], attempts: attempt + 1, error: detail }));
+				throw new Error(detail, { cause: e });
 			}
 			const bookmark = res.headers.get("x-d1-bookmark");
 			if (bookmark) this.bookmark = bookmark;
@@ -192,6 +247,37 @@ export class Api {
 			return type.includes("json") ? res.json() : res.text();
 		}
 	}
+}
+
+/**
+ * 二进制 PUT 也不用 undici：实测同一设备、同一 5 MiB 分块，fetch 连续被对端断开，
+ * node:https 则正常完成。响应很短，收完再包成 Response；上传期间按 socket 空闲时间超时。
+ */
+function bufferPut(url, headers, body, signal) {
+	const lib = url.startsWith("https:") ? https : http;
+	return new Promise((resolve, reject) => {
+		if (signal?.aborted) return reject(new Error("cancelled"));
+		const req = lib.request(
+			url,
+			{ method: "PUT", headers: { ...headers, "content-length": String(body.length) } },
+			(msg) => {
+				const chunks = [];
+				msg.on("data", (chunk) => chunks.push(chunk));
+				msg.on("end", () => {
+					const h = new Headers();
+					for (const [k, v] of Object.entries(msg.headers)) if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(", ") : v);
+					const empty = msg.statusCode === 204 || msg.statusCode === 304;
+					resolve(new Response(empty ? null : Buffer.concat(chunks), { status: msg.statusCode, statusText: msg.statusMessage, headers: h }));
+				});
+			},
+		);
+		const abort = () => req.destroy(new Error("cancelled"));
+		signal?.addEventListener("abort", abort, { once: true });
+		req.on("close", () => signal?.removeEventListener("abort", abort));
+		req.setTimeout(UPLOAD_TIMEOUT_MS, () => req.destroy(new Error("upload stalled")));
+		req.on("error", reject);
+		req.end(body);
+	});
 }
 
 /** 下载连续这么久收不到数据就放弃（交给重试 / fail），不会一直挂着。 */
