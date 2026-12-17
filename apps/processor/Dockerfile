@@ -78,6 +78,11 @@ RUN set -e; \
 COPY lib.mjs faces.mjs mask.mjs ./
 ARG NANA_FACES
 ENV NODE_ENV=production NANA_FACES=${NANA_FACES}
+# 关掉 libheif 的安全上限（LIBHEIF_SECURITY_LIMITS=OFF，libheif ≥ 1.19.8，trixie 自带）。
+# 默认 max_children_per_box=100，不少正常 HEIC（尤其是带网格 / 多个变换属性的照片）的 ipco box 子盒子会超过 100，
+# 解码时报 "Security limit exceeded: Maximum number of child boxes (100) in 'ipco' box exceeded"。
+# 容器本来就断网、每个任务有硬超时、超时 destroy，关掉这层解码器自己的防 DoS 上限不影响安全和成本。
+ENV LIBHEIF_SECURITY_LIMITS=OFF
 
 # ---- 设备端处理（只在本地构建）
 FROM base AS device
