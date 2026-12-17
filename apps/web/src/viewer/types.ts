@@ -30,8 +30,6 @@ export interface AssetDetail {
 	crop_h: number | null;
 	/** 打码的笔画（shared 的 encodeMask），null 表示没有打码 */
 	mask: string | null;
-	/** 预览图生成时的长边上限 */
-	preview_edge: number | null;
 	meta_locked: number;
 	/** 连拍组 ID，不是连拍时为 null */
 	burst_id: string | null;

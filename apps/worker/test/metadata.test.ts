@@ -196,7 +196,7 @@ describe("PATCH /api/assets/:id", () => {
 });
 
 // 假的 Processor：记录调用，返回固定的元数据
-const calls: { inputKey: string; rotation: number; thumbKey: string; previewKey?: string; previewEdge?: number }[] = [];
+const calls: { inputKey: string; rotation: number; thumbKey: string; previewKey?: string }[] = [];
 const fake = (meta: Record<string, unknown>) =>
 	(() => ({
 		derive: async (i: (typeof calls)[number]) => {
@@ -292,58 +292,6 @@ describe("crop in the rotate job", () => {
 		await runRotate();
 		expect(calls).toEqual([expect.objectContaining({ crop: null, baseKey: undefined })]);
 		expect(await env.PHOTOS.head(`d/${ID(1)}/base-2.webp`)).toBeNull();
-	});
-});
-
-describe("POST /api/assets/:id/full-preview", () => {
-	const real = { rotate: handlers.rotate };
-	afterEach(() => Object.assign(handlers, real));
-	const jobs = () => env.DB.prepare("SELECT id, kind, status FROM jobs WHERE asset_id = ?").bind(ID(1)).all<{ id: string; kind: string; status: string }>();
-
-	it("queues one rotate job at the original size, then reports done", async () => {
-		await seed(1); // 4000×3000
-		const r = await call("POST", `/assets/${ID(1)}/full-preview`);
-		expect(r.json).toEqual({ state: "queued", edge: 4000 });
-		expect(await row(1)).toMatchObject({ preview_target: 4000, derived_rev: 1 });
-		// 重复点击不会再建任务，也不会再改版本号
-		expect((await call("POST", `/assets/${ID(1)}/full-preview`)).json).toEqual({ state: "queued", edge: 4000 });
-		const { results } = await jobs();
-		expect(results).toEqual([expect.objectContaining({ kind: "rotate", status: "pending" })]);
-		expect((await row(1))!.derived_rev).toBe(1);
-
-		calls.length = 0;
-		handlers.rotate = (j, e) => rotateAsset(j, e, fake({}));
-		expect(await handleJobMessage({ jobId: results[0]!.id }, env)).toBe("ack");
-		expect(calls).toEqual([expect.objectContaining({ previewEdge: 4000, previewKey: `d/${ID(1)}/preview-1.webp` })]);
-		expect(await row(1)).toMatchObject({ preview_edge: 4000 });
-		expect((await call("POST", `/assets/${ID(1)}/full-preview`)).json).toEqual({ state: "done", edge: 4000 });
-
-		// 之后再旋转，仍然按原图尺寸生成
-		await call("PATCH", `/assets/${ID(1)}`, { rotation: 90 });
-		const rot = (await jobs()).results.find((j) => j.status === "pending")!;
-		calls.length = 0;
-		expect(await handleJobMessage({ jobId: rot.id }, env)).toBe("ack");
-		expect(calls).toEqual([expect.objectContaining({ rotation: 90, previewEdge: 4000 })]);
-	});
-
-	it("does nothing when the preview already covers the original", async () => {
-		await seed(1);
-		await env.DB.prepare("UPDATE assets SET width = 3000, height = 2000 WHERE id = ?").bind(ID(1)).run();
-		expect((await call("POST", `/assets/${ID(1)}/full-preview`)).json).toEqual({ state: "done", edge: 3840 });
-		expect((await jobs()).results).toEqual([]);
-	});
-
-	it("caps the size by pixel count and rejects videos and a tripped guard", async () => {
-		await seed(1);
-		await env.DB.prepare("UPDATE assets SET width = 12000, height = 8000 WHERE id = ?").bind(ID(1)).run();
-		await guardStub(env).trip("test");
-		expect((await call("POST", `/assets/${ID(1)}/full-preview`)).status).toBe(503);
-		expect((await jobs()).results).toEqual([]);
-		await guardStub(env).reset();
-		// 12000×8000 = 9600 万像素 → 缩到 6000 万像素以内
-		expect((await call("POST", `/assets/${ID(1)}/full-preview`)).json).toEqual({ state: "queued", edge: 9486 });
-		await seed(2, { kind: "video" });
-		expect((await call("POST", `/assets/${ID(2)}/full-preview`)).status).toBe(400);
 	});
 });
 

@@ -311,13 +311,6 @@ export const IconLiveOff = icon(
 		<path d="M4 4l16 16" />
 	</>,
 );
-/** 原图：方框里的 HD */
-export const IconHd = icon(
-	<>
-		<rect x="2.5" y="5" width="19" height="14" rx="2.5" />
-		<path d="M7 9.5v5M7 12h3.2M10.2 9.5v5M13.6 9.5v5h1.4a2.5 2.5 0 0 0 0-5z" />
-	</>,
-);
 /** 品牌标志：七叶光圈，中心的七边形是「光」。和 public/favicon.svg 同一套几何。 */
 /** 相似：两张交叠的照片 + 闪光 */
 export const IconSimilar = icon(

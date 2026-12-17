@@ -86,7 +86,7 @@ describe("UsageGuard", () => {
 
 	it("allows many user-triggered runs but few automatic retries", async () => {
 		const guard = guardStub(env);
-		// 旋转、加载原图这些新任务不按重试的上限算
+		// 旋转、编辑这些新任务不按重试的上限算
 		for (let i = 0; i < MAX_RETRIES_PER_ASSET_PER_HOUR + 2; i++) expect((await guard.reserveJob("rot")).ok).toBe(true);
 		for (let i = 0; i < MAX_RETRIES_PER_ASSET_PER_HOUR; i++) expect((await guard.reserveJob("retry", true)).ok).toBe(true);
 		// 新任务仍然可以跑，再一次自动重试就熔断

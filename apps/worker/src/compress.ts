@@ -24,7 +24,7 @@ import { ITEM_COLUMNS } from "./timeline";
  * 缩小分辨率：请求时可以指定任意长边上限（1–COMPRESS_MAX_EDGE，记在 compress_edge 上，任务运行时读），只有超过上限才缩小。
  * 迁移前已排队的任务仍保留旧 compress_target，总像素档只在读取时换算成长边，保证迁移先于部署时旧代码不受影响。
  * 已压缩的、旧版因不值得压缩而跳过的、超过 WebP 尺寸上限的，只要现在超过上限都能再处理（downscalable）；
- * 缩小之后不再超过同一上限。缩小时 assets.width / height 跟着改，preview_target 不超过新的长边。
+ * 缩小之后不再超过同一上限。缩小时 assets.width / height 跟着改。
  *
  * 缩略图、预览、指纹、人脸都不变（像素基本一样），不重新处理。
  * 压缩前的 sha256 留在 source_sha256 上：重新上传同一个原始文件仍然算重复（uploads.ts）。
@@ -166,10 +166,9 @@ export async function compressAsset(
 			env.DB.prepare(
 				`UPDATE assets SET
 					width = CASE WHEN width = ?1 AND height = ?2 THEN ?3 WHEN width = ?2 AND height = ?1 THEN ?4 ELSE width END,
-					height = CASE WHEN width = ?1 AND height = ?2 THEN ?4 WHEN width = ?2 AND height = ?1 THEN ?3 ELSE height END,
-					preview_target = CASE WHEN preview_target > ?5 THEN ?5 ELSE preview_target END
-				 WHERE id = ?6 AND EXISTS (SELECT 1 FROM asset_files WHERE id = ?7 AND r2_key = ?8)`,
-			).bind(inW, inH, outW, outH, Math.max(outW!, outH!), job.asset_id, file.file_id, outputKey),
+					height = CASE WHEN width = ?1 AND height = ?2 THEN ?4 WHEN width = ?2 AND height = ?1 THEN ?3 ELSE height END
+				 WHERE id = ?5 AND EXISTS (SELECT 1 FROM asset_files WHERE id = ?6 AND r2_key = ?7)`,
+			).bind(inW, inH, outW, outH, job.asset_id, file.file_id, outputKey),
 		);
 	}
 	let updated: { id: string } | undefined;

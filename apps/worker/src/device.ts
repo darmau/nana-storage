@@ -13,7 +13,6 @@ import {
 	MAX_JOB_ATTEMPTS,
 	MAX_TRANSCODE_BYTES,
 	MAX_TRANSCODE_DURATION_MS,
-	PREVIEW_LONG_EDGE,
 	UPLOAD_PART_BYTES,
 	type CropBox,
 	type JobKind,
@@ -22,7 +21,7 @@ import { compressedKey, compressedMime, compressible } from "./compress";
 import { DERIVED_FILES } from "./derived";
 import { guardStub } from "./guard";
 import { CLAIMABLE_SQL, DEVICE_KINDS, requeueAfterDevice, settleJob, type JobRow } from "./jobs";
-import { deriveTargets, hevcKey, previewEdgeOf, processorHandlers, type ProcessorLike } from "./process";
+import { deriveTargets, hevcKey, processorHandlers, type ProcessorLike } from "./process";
 import type { DeriveInput } from "./processor";
 
 /**
@@ -89,7 +88,6 @@ export interface DevicePlan {
 		fileId: string;
 		kind: DeriveInput["kind"];
 		rotation: number;
-		previewEdge: number;
 		mode: DeriveMode;
 		/** 裁切框（相对于旋转之后的整张图），null 不裁切 */
 		crop: CropBox | null;
@@ -114,7 +112,6 @@ interface AssetRow {
 	rotation: number;
 	derived_rev: number;
 	deleted_at: number | null;
-	preview_target: number | null;
 	crop_x: number | null;
 	crop_y: number | null;
 	crop_w: number | null;
@@ -149,7 +146,7 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 		info: { name: null, assetKind: null },
 	};
 	const asset = await env.DB.prepare(
-		"SELECT id, kind, status, rotation, derived_rev, deleted_at, preview_target, crop_x, crop_y, crop_w, crop_h, mask FROM assets WHERE id = ?",
+		"SELECT id, kind, status, rotation, derived_rev, deleted_at, crop_x, crop_y, crop_w, crop_h, mask FROM assets WHERE id = ?",
 	)
 		.bind(job.asset_id)
 		.first<AssetRow>();
@@ -166,7 +163,7 @@ export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "k
 	const anyKind = asset.kind === "video" ? "video" : imageKind;
 	const derive = (kind: DeriveInput["kind"], mode: DeriveMode) => {
 		const t = deriveTargets(asset);
-		plan.derive = { fileId: primary.id, kind, rotation: asset.rotation, previewEdge: previewEdgeOf(asset), mode, crop: t.crop, mask: t.mask };
+		plan.derive = { fileId: primary.id, kind, rotation: asset.rotation, mode, crop: t.crop, mask: t.mask };
 		plan.outputs.thumb = t.thumbKey;
 		plan.outputs.preview = t.previewKey;
 		if (t.baseKey) plan.outputs.base = t.baseKey;
@@ -304,7 +301,6 @@ export function precomputedProcessor(env: Env, plan: DevicePlan, results: Device
 			if (bad) return fail(`derive ${bad}`);
 			if (
 				input.rotation !== d!.rotation ||
-				(input.previewEdge ?? PREVIEW_LONG_EDGE) !== d!.previewEdge ||
 				input.thumbKey !== plan.outputs.thumb ||
 				input.previewKey !== plan.outputs.preview ||
 				input.baseKey !== plan.outputs.base ||

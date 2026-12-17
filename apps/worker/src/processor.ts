@@ -9,10 +9,9 @@ import {
 	COMPOSE_MAX_PIXELS,
 	COMPOSE_TIMEOUT_MS,
 	CONTAINER_INACTIVITY_MS,
-	FULL_PREVIEW_TIMEOUT_MS,
 	IMAGE_JOB_TIMEOUT_MS,
 	LIVE_POSTER_TIMEOUT_MS,
-	PREVIEW_LONG_EDGE,
+	MASK_DERIVE_TIMEOUT_MS,
 	PRICING,
 	PROCESSOR_POOL_SIZE,
 	type ComposeDirection,
@@ -64,8 +63,6 @@ export interface DeriveInput {
 	previewKey: string;
 	/** 旋转只重做缩略图，指纹和人脸不变，不用再算。 */
 	skipFingerprint?: boolean;
-	/** 预览长边，默认 PREVIEW_LONG_EDGE；“加载原图”时是原图尺寸（见 fullPreviewEdge）。 */
-	previewEdge?: number;
 	/** 裁切框（相对于旋转之后的整张图）。有裁切时缩略图和预览是裁切后的，另外把未裁切的底图写到 baseKey。 */
 	crop?: CropBox | null;
 	/** 打码的笔画（shared 的 encodeMask），盖住的地方变成毛玻璃。有打码时同样把底图（不打码）写到 baseKey。 */
@@ -283,12 +280,9 @@ export class Processor extends DurableObject<Env> {
 	}
 
 	/**
-	 * 读元数据 + 生成缩略图和预览图，写入 R2。
-	 * 全尺寸预览（previewEdge 大于默认值）可能有十几 MB：不走 base64 JSON，容器把 JSON 和预览字节接在一起返回，
-	 * 预览部分直接流进 R2，不在内存里攒整份。
+	 * 读元数据 + 生成缩略图和预览图，写入 R2。预览长边固定 PREVIEW_LONG_EDGE，走 base64 JSON，不大。
 	 */
 	async derive(input: DeriveInput): Promise<Result<DeriveOutput>> {
-		const big = (input.previewEdge ?? PREVIEW_LONG_EDGE) > PREVIEW_LONG_EDGE;
 		const httpMetadata = { contentType: "image/webp" };
 		// 旧版容器（部署后镜像还没换完）不认 x-mask，会生成没打码的预览：写进 R2 之前报错，任务照常重试
 		const checkMask = <B extends { mask?: string | null }>(body: B) => {
@@ -304,10 +298,9 @@ export class Processor extends DurableObject<Env> {
 				...(input.crop ? { "x-crop": [input.crop.x, input.crop.y, input.crop.w, input.crop.h].join(",") } : {}),
 				...(input.mask ? { "x-mask": input.mask } : {}),
 				...(input.skipFingerprint ? { "x-fingerprint": "skip" } : {}),
-				...(big ? { "x-preview-edge": String(input.previewEdge), "x-preview-transport": "stream" } : {}),
 			},
-			// 打码要跑最多 4 次 LaMa 推理（容器 1 vCPU 可能超过普通图片任务的 60 秒），放宽到全尺寸预览的超时
-			big || input.mask ? FULL_PREVIEW_TIMEOUT_MS : IMAGE_JOB_TIMEOUT_MS,
+			// 打码要跑最多 4 次 LaMa 推理（容器 1 vCPU 可能超过普通图片任务的 60 秒），放宽超时
+			input.mask ? MASK_DERIVE_TIMEOUT_MS : IMAGE_JOB_TIMEOUT_MS,
 			async (res) => {
 				type Body = Omit<DeriveOutput, "thumbSize" | "previewSize"> & {
 					thumb: string;
@@ -315,26 +308,10 @@ export class Processor extends DurableObject<Env> {
 					base?: string | null;
 					mask?: string | null;
 				};
-				let body: Body;
-				let previewSize: number;
-				if (big) {
-					const total = Number(res.headers.get("content-length"));
-					const jsonLength = Number(res.headers.get("x-json-length"));
-					if (!res.body || !(total > jsonLength && jsonLength > 0)) throw new Error("derive returned a malformed stream");
-					const { head, rest } = await splitStream(res.body, jsonLength);
-					body = checkMask(JSON.parse(new TextDecoder().decode(head)) as Body);
-					const fixed = new FixedLengthStream(total - jsonLength);
-					const [, written] = await Promise.all([
-						rest.pipeTo(fixed.writable),
-						this.env.PHOTOS.put(input.previewKey, fixed.readable, { httpMetadata }),
-					]);
-					previewSize = written.size;
-				} else {
-					body = checkMask(await res.json<Body>());
-					const preview = base64ToBytes(body.preview ?? "");
-					await this.env.PHOTOS.put(input.previewKey, preview, { httpMetadata });
-					previewSize = preview.byteLength;
-				}
+				const body = checkMask(await res.json<Body>());
+				const preview = base64ToBytes(body.preview ?? "");
+				await this.env.PHOTOS.put(input.previewKey, preview, { httpMetadata });
+				const previewSize = preview.byteLength;
 				const thumb = base64ToBytes(body.thumb);
 				await this.env.PHOTOS.put(input.thumbKey, thumb, { httpMetadata });
 				if ((input.crop || input.mask) && input.baseKey) {

@@ -15,7 +15,6 @@ import {
 	IconChevronLeft,
 	IconChevronRight,
 	IconEdit,
-	IconHd,
 	IconHeart,
 	IconInfo,
 	IconLive,
@@ -39,10 +38,6 @@ import {
 	displayDims,
 	editSource,
 	type FaceBox,
-	type HdPlan,
-	hdPlan,
-	markHeicBroken,
-	originalImageUrl,
 	rotateFaceBox,
 	videoSources,
 } from "./media";
@@ -52,15 +47,12 @@ import type { AssetDetail } from "./types";
 
 /**
  * 全屏查看器。
- *  - 预览（长边 3840，旧照片可能还是 2048）已经预加载 / 看过的直接显示；没有的先垫放大的模糊缩略图，预览到了再换。
- *    屏幕需要更多像素（高分屏全屏或放大）时再叠上原图。
- *  - “加载原图”：浏览器能解码的原件直接叠上去；解不了的（非 Safari 的 HEIC、RAW 等）请服务端按原图分辨率重新生成预览，
- *    生成好再叠上去。预览已经是原图分辨率时只提示“已经是最高清”。原图模式（顶栏开关）下停留一会儿就自动加载。
+ *  - 预览（长边 3840，旧照片可能还是 2048）已经预加载 / 看过的直接显示；没有的先垫放大的模糊缩略图，预览到了再换。放大到预览不够清晰时就近放大，不再读原件。
  *  - Live Photo：打开时播放一次（带声音，浏览器不允许时静音），之后悬停（桌面）或按住（触屏）再播放。顶栏开关可以关掉自动播放（这台设备的偏好），
  *    关掉后只在点 / 按住 Live 按钮时播放。
  *  - 视频：能解码 HEVC 的浏览器播原件，否则播 H.264 预览，出错就换下一个来源。
  *  - ←/→ 或左右滑动切换（跨月/跨页自动加载），并按上次切换的方向预加载前方两张，Esc 或下滑关闭，i 打开信息，f 收藏，e 编辑，双击放大。
- *  - 顶栏：左边返回、拍摄时间，Live 按钮在返回下面；右边加载原图、删除、收藏、编辑、信息。信息面板打开后切换照片也保持打开。
+ *  - 顶栏：左边返回、拍摄时间，Live 按钮在返回下面；右边删除、收藏、编辑、信息。信息面板打开后切换照片也保持打开。
  *  - 编辑（Editor.tsx）：旋转、裁切和打码，只重新生成缩略图和预览，原件不动。保存后先用 CSS 显示编辑结果，等后台生成好新图再换上。
  *  - 单击照片隐藏全部界面只留照片，再单击恢复；等一下确认不是双击才切换。
  *  - 动效：打开时淡入并放大，关闭时淡出；滑动时照片跟手，松手后滑出，新照片从对应一侧滑入；下滑时背景随之变淡。
@@ -190,8 +182,7 @@ export function Viewer({ id, nav, onNavigate, onClose, context = "library", pers
 	const liveAutoplay = useLiveAutoplay();
 	// 点顶栏的 Live 按钮：每点一次加一，Still 收到就播放一次
 	const [livePlay, setLivePlay] = useState(0);
-	const hd = useHd(id, context === "trash" ? undefined : detail.data, () => invalidateLibrary(qc));
-	// 顶部的短暂提示（“已经是最高清”之类）
+	// 顶部的短暂提示（Live 自动播放开关、编辑保存等）
 	const [notice, setNotice] = useState<{ text: string; key: number } | null>(null);
 	useEffect(() => {
 		if (!notice) return;
@@ -200,10 +191,6 @@ export function Viewer({ id, nav, onNavigate, onClose, context = "library", pers
 	}, [notice]);
 	const say = (text: string) => setNotice({ text, key: Date.now() });
 	useEffect(() => setNotice(null), [id]);
-	// 窄屏上按钮只有图标，失败要明说
-	useEffect(() => {
-		if (hd.state === "failed") say(t.viewer.hdFailed);
-	}, [hd.state]);
 	const [acting, setActing] = useState(false);
 	const act = async (action: "favorite" | "trash" | "restore") => {
 		if (acting) return;
@@ -352,7 +339,7 @@ export function Viewer({ id, nav, onNavigate, onClose, context = "library", pers
 	const canConvertToLive = context !== "trash" && kind === KIND_VIDEO && !!detail.data && detail.data.id === id && dms !== null && dms > 0 && dms <= MAX_LIVE_DURATION_MS;
 	function startEdit() {
 		if (!canEdit) return;
-		// 后台还在生成上一次编辑（或加载原图）的结果时，底图可能还是旧的
+		// 后台还在生成上一次编辑的结果时，底图可能还是旧的
 		if (detail.data!.jobs_active || edit.pending) return say(t.viewer.editBusy);
 		setZoom({ scale: 1, x: 0, y: 0 });
 		setEditing(true);
@@ -415,12 +402,8 @@ export function Viewer({ id, nav, onNavigate, onClose, context = "library", pers
 											live={kind === KIND_LIVE ? detail.data : undefined}
 											autoplay={liveAutoplay}
 											playNonce={livePlay}
-											original={settled ? originalImageUrl(settled) : null}
 											rotation={settled?.rotation ?? 0}
 											crop={crop}
-											forceOriginal={hd.force}
-											upgraded={hd.upgraded}
-											onOriginal={hd.report}
 											scale={zoom.scale}
 											faces={!immersive && settled && personFaces?.length ? { boxes: personFaces, rotation: settled.rotation, crop } : null}
 											processing={processing}
@@ -471,17 +454,6 @@ export function Viewer({ id, nav, onNavigate, onClose, context = "library", pers
 					</div>
 					{/* 手机上按钮之间不留空（每个仍是 44px 的触控区），省下的宽度给左边的日期 */}
 					<div className="flex shrink-0 items-center sm:gap-1">
-						{hd.plan && !edit.pending && (
-							<HdButton
-								plan={hd.plan}
-								state={hd.state}
-								onClick={() => {
-									if (hd.state === "shown") say(t.viewer.hdShown);
-									else if (hd.plan?.kind === "best") say(t.viewer.hdBestLabel);
-									else void hd.load();
-								}}
-							/>
-						)}
 						{context === "trash" ? (
 							<IconButton label={t.actions.restore} onClick={() => void act("restore")}>
 								<IconRestore />
@@ -671,7 +643,7 @@ function IconButton({
 
 /**
  * 照片 / Live Photo。预览已经下载过（预加载或者看过）就直接显示；否则先垫一张放大到同样大小的模糊缩略图，
- * 预览到了再淡出。需要时再叠上原图；Live 部分叠在最上面播放。
+ * 预览到了再淡出。Live 部分叠在最上面播放。
  */
 function Still({
 	id,
@@ -681,12 +653,8 @@ function Still({
 	autoplay = true,
 	playNonce = 0,
 	bust = 0,
-	original,
 	rotation,
 	crop,
-	forceOriginal = false,
-	upgraded = null,
-	onOriginal,
 	scale,
 	faces = null,
 	processing = false,
@@ -701,16 +669,9 @@ function Still({
 	/** 顶栏 Live 按钮的点击计数：挂载之后每变一次播放一次 */
 	playNonce?: number;
 	bust?: number;
-	original: { url: string; heic: boolean } | null;
-	/** 预览图本身转过的角度和裁切框：原图、Live 视频（都是没转过、没裁过的）按它摆到和预览重合 */
+	/** 预览图本身转过的角度和裁切框：Live 视频（没转过、没裁过）按它摆到和预览重合 */
 	rotation: number;
 	crop: CropBox | null;
-	/** 点了“加载原图”：不等放大，马上加载 */
-	forceOriginal?: boolean;
-	/** 服务端刚生成好的全尺寸预览（已经转好角度），盖在旧预览上 */
-	upgraded?: string | null;
-	/** 原图（或全尺寸预览）显示出来 / 加载失败 */
-	onOriginal?: (ok: boolean) => void;
 	scale: number;
 	/** 要圈出来的脸：框按用户旋转之前的照片，rotation / crop 是预览图本身转过的角度和裁切框 */
 	faces?: { boxes: FaceBox[]; rotation: number; crop: CropBox | null } | null;
@@ -797,33 +758,6 @@ function Still({
 				className="relative max-h-full max-w-full object-contain"
 				draggable={false}
 			/>
-			{loaded && upgraded ? (
-				<OriginalOverlay
-					key={upgraded}
-					preview={previewRef}
-					original={{ url: upgraded, heic: false }}
-					rotation={0}
-					crop={null}
-					scale={scale}
-					force
-					onResult={onOriginal}
-				/>
-			) : (
-				loaded &&
-				original && (
-					<OriginalOverlay
-						// 加载失败后再点“加载原图”要重新挂载，才会重新请求
-						key={forceOriginal ? "force" : "auto"}
-						preview={previewRef}
-						original={original}
-						rotation={rotation}
-						crop={crop}
-						scale={scale}
-						force={forceOriginal}
-						onResult={onOriginal}
-					/>
-				)
-			)}
 			{processing && <PreviewVeil preview={previewRef} />}
 			{loaded && faces && <FaceRings preview={previewRef} boxes={faces.boxes} rotation={faces.rotation} crop={faces.crop} scale={scale} />}
 			{live && sources[srcIndex] && (
@@ -950,181 +884,6 @@ function FaceRings({
 	);
 }
 
-/** 预览图在屏幕上被拉伸（实际占的物理像素多于它本身的像素）时才加载原图。 */
-const UPGRADE_RATIO = 1;
-/** 停在这张照片上这么久才开始下载原图，快速翻页时不浪费流量。 */
-const UPGRADE_DELAY_MS = 400;
-
-/**
- * 原图叠层：盖在预览图上，位置和大小跟预览完全一致（布局只由预览决定，换图时画面不跳）。
- *  - 只在屏幕需要的像素超过预览时加载（高分屏全屏、放大），一旦加载就不再卸下。force（点了“加载原图”）时马上加载。
- *  - 原图没有经过服务端旋转，用 CSS 转到和预览相同的角度；EXIF 方向由浏览器处理，和 vips 一致。
- *  - 解码完成后才淡入；加载失败就一直用预览。
- */
-function OriginalOverlay({
-	preview,
-	original,
-	rotation,
-	crop,
-	scale,
-	force = false,
-	onResult,
-}: {
-	preview: React.RefObject<HTMLImageElement | null>;
-	original: { url: string; heic: boolean };
-	rotation: number;
-	crop: CropBox | null;
-	scale: number;
-	force?: boolean;
-	onResult?: (ok: boolean) => void;
-}) {
-	const box = usePreviewBox(preview);
-	const [want, setWant] = useState(false);
-	const [src, setSrc] = useState<string | null>(null);
-	const [shown, setShown] = useState(false);
-	const [failed, setFailed] = useState(false);
-
-	useEffect(() => {
-		const el = preview.current;
-		if (want || !box || !el?.naturalWidth) return;
-		if ((box.w * window.devicePixelRatio * scale) / el.naturalWidth > UPGRADE_RATIO) setWant(true);
-	}, [box, scale, want, preview]);
-
-	useEffect(() => {
-		if (src) return;
-		if (force) return setSrc(original.url);
-		if (!want) return;
-		const t = setTimeout(() => setSrc(original.url), UPGRADE_DELAY_MS);
-		return () => clearTimeout(t);
-	}, [want, src, force, original.url]);
-
-	if (!box || !src || failed) return null;
-	return (
-		<Framed preview={preview} rotation={rotation} crop={crop} className={`transition-opacity duration-300 ${shown ? "opacity-100" : "opacity-0"}`}>
-			{(style) => (
-				<img
-					src={src}
-					alt=""
-					decoding="async"
-					fetchPriority={force ? "high" : "low"}
-					draggable={false}
-					onLoad={(e) => {
-						const img = e.currentTarget;
-						// 等解码完再显示，避免大图一行行画出来
-						const done = () => {
-							setShown(true);
-							onResult?.(true);
-						};
-						void img.decode().then(done, done);
-					}}
-					onError={() => {
-						if (original.heic) markHeicBroken();
-						setFailed(true);
-						onResult?.(false);
-					}}
-					className="absolute max-w-none object-fill"
-					style={style}
-				/>
-			)}
-		</Framed>
-	);
-}
-
-/** 查看器顶栏的“加载原图”。窄屏只显示图标，状态靠图标样式和顶部的提示。 */
-function HdButton({ plan, state, onClick }: { plan: HdPlan; state: HdState; onClick: () => void }) {
-	// 状态优先：全尺寸预览生成好之后 plan 会先变成 best，但新图还在下载
-	const [label, text] =
-		state === "loading"
-			? [plan.kind === "direct" ? t.viewer.hdLoadingDirectLabel : t.viewer.hdGeneratingLabel, t.viewer.hdLoading]
-			: state === "shown"
-				? [t.viewer.hdShowingLabel, t.viewer.hdShowing]
-				: plan.kind === "best"
-					? [t.viewer.hdBestLabel, t.viewer.hdBest]
-					: state === "failed"
-						? [t.viewer.hdRetryLabel, t.viewer.hdRetry]
-						: [t.viewer.hdLoad, t.viewer.hdLoad];
-	return (
-		<button
-			type="button"
-			aria-label={label}
-			aria-pressed={state === "shown"}
-			aria-busy={state === "loading"}
-			title={label}
-			onClick={onClick}
-			className={`flex h-11 min-w-11 shrink-0 items-center justify-center gap-1.5 rounded-full px-2.5 text-xs font-semibold transition hover:bg-white/15 ${
-				state === "shown" ? "bg-white/15 text-fg" : plan.kind === "best" ? "text-muted" : "text-fg"
-			}`}
-		>
-			<IconHd className={state === "loading" ? "animate-pulse" : ""} />
-			<span className="hidden sm:inline">{text}</span>
-		</button>
-	);
-}
-
-type HdState = "idle" | "loading" | "shown" | "failed";
-
-/** 等服务端生成全尺寸预览：每 2 秒看一次，最多 100 次（约 3 分钟，和服务端的生成超时相当）。 */
-const HD_POLL_MS = 2000;
-const HD_POLL_MAX = 100;
-
-/**
- * “加载原图”的状态（按照片 ID 记，换照片就重新开始）。
- *  - direct：让叠层马上加载原件；
- *  - upgrade：POST /full-preview，然后有上限地轮询条目，直到 preview_edge 达到要的尺寸，再把新预览叠上去。
- */
-function useHd(id: string, asset: AssetDetail | undefined, onUpgraded: () => void) {
-	const qc = useQueryClient();
-	const plan = asset && asset.id === id ? hdPlan(asset) : null;
-	type S = { id: string; state: HdState; force: boolean; upgraded: string | null };
-	const initial = (forId: string): S => ({ id: forId, state: "idle", force: false, upgraded: null });
-	const [raw, setRaw] = useState<S>(() => initial(id));
-	const cur = raw.id === id ? raw : initial(id);
-	const idRef = useRef(id);
-	idRef.current = id;
-	const set = useCallback((forId: string, patch: Partial<S>) => {
-		if (idRef.current !== forId) return;
-		setRaw((prev) => ({ ...(prev.id === forId ? prev : initial(forId)), ...patch }));
-	}, []);
-
-	const load = async () => {
-		if (!plan || plan.kind === "best" || cur.state === "loading" || cur.state === "shown") return;
-		const forId = id;
-		if (plan.kind === "direct") return set(forId, { state: "loading", force: true });
-		set(forId, { state: "loading" });
-		try {
-			const r = await api<{ state: "done" | "queued"; edge: number }>(`/assets/${forId}/full-preview`, { method: "POST" });
-			for (let i = 0; i < HD_POLL_MAX && idRef.current === forId; i++) {
-				if (i) await new Promise((res) => setTimeout(res, HD_POLL_MS));
-				if (idRef.current !== forId) return;
-				const fresh = await qc.fetchQuery({
-					queryKey: ["asset", forId],
-					queryFn: () => api<AssetDetail>(`/assets/${forId}`),
-					staleTime: 0,
-				});
-				if ((fresh.preview_edge ?? 0) >= r.edge && !fresh.jobs_active) {
-					if (idRef.current !== forId) return;
-					onUpgraded();
-					// 新的 URL（带上尺寸），不会拿到浏览器里缓存的旧预览
-					set(forId, { upgraded: `${previewUrl(forId, fresh.derived_rev)}&hd=${fresh.preview_edge}` });
-					return;
-				}
-			}
-			set(forId, { state: "failed" });
-		} catch {
-			set(forId, { state: "failed" });
-		}
-	};
-	return {
-		plan,
-		state: cur.state,
-		force: cur.force,
-		upgraded: cur.upgraded,
-		load,
-		/** 叠层的结果：原图（或新预览）显示出来了，或者加载失败 */
-		report: (ok: boolean) => set(id, { state: ok ? "shown" : "failed", ...(ok ? {} : { force: false, upgraded: null }) }),
-	};
-}
-
 function VideoPlayer({ asset, poster }: { asset: AssetDetail; poster: string }) {
 	const sources = videoSources(asset);
 	const [i, setI] = useState(0);
@@ -1146,7 +905,7 @@ function VideoPlayer({ asset, poster }: { asset: AssetDetail; poster: string }) 
 /** 等后台生成编辑后的新图：每 2 秒看一次，最多 30 次（约 1 分钟，和 rotate 任务的超时相当）。 */
 const EDIT_POLL_MS = 2000;
 const EDIT_POLL_MAX = 30;
-/** 打码要跑神经网络修复，服务端放宽到全尺寸预览的超时（180 秒），等待也跟着放宽。 */
+/** 打码要跑神经网络修复，服务端放宽到 180 秒，等待也跟着放宽。 */
 const EDIT_POLL_MAX_MASK = 90;
 
 /**

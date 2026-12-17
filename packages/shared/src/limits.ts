@@ -20,8 +20,8 @@ export const MAX_PROCESSORS_OVERRIDE_MS = 7 * 24 * 3600 * 1000;
 /**
  * 同一个条目一小时内的容器运行次数上限，超过就熔断（说明出现了循环）。分两种算：
  *  - 自动重试（任务的第 2、3 次尝试）：正常情况一个任务最多 2 次，超过 MAX_RETRIES_PER_ASSET_PER_HOUR 说明重试计数出了问题；
- *  - 全部运行（包括旋转、加载原图、手动重试这些用户操作新建的任务）：上限宽得多，只拦住前端或建任务的代码失控。
- *    同一条目同时只有一个排队的 rotate 任务，每次最多 FULL_PREVIEW_TIMEOUT_MS，所以最坏每条目每小时约 1.5 小时容器时间，
+ *  - 全部运行（包括旋转、编辑、手动重试这些用户操作新建的任务）：上限宽得多，只拦住前端或建任务的代码失控。
+ *    同一条目同时只有一个排队的 rotate 任务，每次最多 MASK_DERIVE_TIMEOUT_MS（打码），所以最坏每条目每小时约 1.5 小时容器时间，
  *    之后由熔断和月度上限兜底。
  */
 export const MAX_PROCESS_PER_ASSET_PER_HOUR = 30;
@@ -120,28 +120,12 @@ export const UPLOAD_PART_BYTES = 20 * 1024 ** 2;
 
 /**
  * 预览图长边（apps/processor/lib.mjs 的 PREVIEW_EDGE 要保持一致）。3840 覆盖 4K 显示器和 iPad 全屏。
- * assets.preview_edge 记录生成时的尺寸。改大之后旧照片的预览不会自动重做（只有旋转会重新生成）。
+ * 改大之后旧照片的预览不会自动重做（只有旋转会重新生成）。
  */
 export const PREVIEW_LONG_EDGE = 3840;
 
-/**
- * “加载原图”：浏览器解不了原件（非 Safari 上的 HEIC、RAW、TIFF 等，或者原件太大）时，按原图分辨率重新生成预览，
- * 直接替换原来的预览（assets.preview_target 记下要的尺寸，旋转 / 重新处理时保持）。
- * 最多 FULL_PREVIEW_MAX_PIXELS 像素（和查看器直接解码原图的上限一致，手机上解码不至于吃不消），长边不超过 WebP 的上限。
- * 只由用户在查看器里点击（或开着原图模式停留在照片上）触发，每张 1 次 rotate 任务；生成过就不会再触发。
- */
-export const FULL_PREVIEW_MAX_PIXELS = 60_000_000;
-export const WEBP_MAX_EDGE = 16383;
-/** 生成全尺寸预览的硬超时（解码 + WebP 编码几千万像素，1 vCPU 上要十几到几十秒）。 */
-export const FULL_PREVIEW_TIMEOUT_MS = 3 * 60_000;
-
-/** 原图分辨率的预览长边：不超过原图，也不超过上面两个上限；不会小于普通预览。w/h 未知时返回 null。 */
-export function fullPreviewEdge(w: number | null | undefined, h: number | null | undefined): number | null {
-	if (!w || !h || w <= 0 || h <= 0) return null;
-	const long = Math.max(w, h);
-	const byPixels = Math.floor(long * Math.sqrt(FULL_PREVIEW_MAX_PIXELS / (w * h)));
-	return Math.max(PREVIEW_LONG_EDGE, Math.min(long, WEBP_MAX_EDGE, byPixels));
-}
+/** 带打码的 derive 要跑最多 4 次 LaMa 推理（容器 1 vCPU 可能超过普通图片任务的 60 秒），放宽到 180 秒。 */
+export const MASK_DERIVE_TIMEOUT_MS = 3 * 60_000;
 
 /**
  * 每次 Cron 最多清理的回收站条目数；也是清空回收站队列里每条消息删除的条目数（apps/worker/src/trash-purge.ts）。

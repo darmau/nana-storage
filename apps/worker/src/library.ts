@@ -2,19 +2,16 @@ import {
 	ASSET_TYPES,
 	type AssetType,
 	type CropBox,
-	PREVIEW_LONG_EDGE,
 	TRAIT,
 	cropOf,
 	decodeMask,
 	encodeMask,
-	fullPreviewEdge,
 	normalizeCrop,
 	rotateBox,
 } from "@nana/shared";
 import { type Context, Hono } from "hono";
 import { z } from "zod";
 import { cleanFolderName } from "./folders";
-import { guardStub } from "./guard";
 import { createJob } from "./jobs";
 import { applyMaskToFaces } from "./people";
 import { deleteAssetsPermanently } from "./purge";
@@ -922,58 +919,6 @@ library.patch("/assets/:id", async (c) => {
 		if (!pending) await createJob(env, id, "rotate");
 	}
 	return c.json({ ok: true, rotating: rotate });
-});
-
-/**
- * POST /api/assets/:id/full-preview：查看器的“加载原图”（浏览器解不了原件，或者原件太大的照片）。
- * 按原图分辨率重新生成预览并替换原来的（rotate 任务，1 次 derive）。返回：
- *  - { state: "done" }：预览已经是原图分辨率（或上限），不用再做；
- *  - { state: "queued" }：已排队（或者已有任务在做），前端轮询条目直到 preview_edge ≥ edge。
- * 已经有排队 / 运行中的任务且目标尺寸够了就不再新建；熔断时拒绝。只由用户操作触发。
- */
-library.post("/assets/:id/full-preview", async (c) => {
-	const id = ID.parse(c.req.param("id"));
-	const env = c.env;
-	const asset = await env.DB.prepare(
-		"SELECT kind, status, width, height, preview_edge, preview_target, deleted_at FROM assets WHERE id = ?",
-	)
-		.bind(id)
-		.first<{
-			kind: string;
-			status: string;
-			width: number | null;
-			height: number | null;
-			preview_edge: number | null;
-			preview_target: number | null;
-			deleted_at: number | null;
-		}>();
-	if (!asset || asset.deleted_at) return c.json({ error: "not found" }, 404);
-	if (asset.kind === "video") return c.json({ error: "videos have no full preview" }, 400);
-	if (asset.status !== "ready") return c.json({ error: "not ready" }, 409);
-	const edge = fullPreviewEdge(asset.width, asset.height);
-	if (!edge) return c.json({ error: "size unknown" }, 409);
-	if ((asset.preview_edge ?? PREVIEW_LONG_EDGE) >= edge) return c.json({ state: "done", edge });
-
-	const active = await env.DB.prepare(
-		"SELECT 1 FROM jobs WHERE asset_id = ? AND kind = 'rotate' AND status IN ('pending','running')",
-	)
-		.bind(id)
-		.first();
-	if (active && (asset.preview_target ?? 0) >= edge) return c.json({ state: "queued", edge });
-	if (await guardStub(env).isTripped()) return c.json({ error: "guard tripped" }, 503);
-
-	// 版本号 +1：新预览写到新的 key，浏览器里按旧版本号永久缓存的预览不会冒充新图
-	await env.DB.prepare(
-		"UPDATE assets SET preview_target = ?, derived_rev = derived_rev + 1, updated_at = ? WHERE id = ?",
-	)
-		.bind(edge, Date.now(), id)
-		.run();
-	// 排队中的任务运行时会读到新的尺寸；正在运行的那个会发现版本号变了、丢掉结果
-	const pending = await env.DB.prepare("SELECT 1 FROM jobs WHERE asset_id = ? AND kind = 'rotate' AND status = 'pending'")
-		.bind(id)
-		.first();
-	if (!pending) await createJob(env, id, "rotate");
-	return c.json({ state: "queued", edge });
 });
 
 // ---------------------------------------------------------------- 搜索

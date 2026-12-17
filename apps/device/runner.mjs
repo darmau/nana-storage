@@ -87,7 +87,6 @@ export async function runJob(api, plan, progress = {}, local = null) {
 				kind: d.kind,
 				rotation: d.rotation,
 				mode: d.mode,
-				previewEdge: d.previewEdge,
 				crop: d.crop ?? null,
 				mask: d.mask ?? null,
 				onStep: (step, thumbPath) => {

@@ -1,7 +1,6 @@
 import {
 	MAX_TRANSCODE_BYTES,
 	MAX_TRANSCODE_DURATION_MS,
-	PREVIEW_LONG_EDGE,
 	TRAIT,
 	cropOf,
 	isHevcVideo,
@@ -40,8 +39,6 @@ interface AssetRow {
 	client_mtime: number | null;
 	tz_offset_min: number | null;
 	deleted_at: number | null;
-	/** “加载原图”要的预览长边，NULL 表示默认 */
-	preview_target: number | null;
 	/** 查看器“编辑”的裁切框，都为 NULL 表示没有裁切（见 shared 的 cropOf） */
 	crop_x: number | null;
 	crop_y: number | null;
@@ -81,7 +78,7 @@ export function displaySize(w: number | null, h: number | null, previewW: number
 
 const DERIVED_ROLES = ["thumb", "preview", "video_preview"];
 
-const ASSET_COLUMNS = "id, kind, rotation, derived_rev, client_mtime, tz_offset_min, deleted_at, preview_target, crop_x, crop_y, crop_w, crop_h, mask";
+const ASSET_COLUMNS = "id, kind, rotation, derived_rev, client_mtime, tz_offset_min, deleted_at, crop_x, crop_y, crop_w, crop_h, mask";
 
 /** 这一版的缩略图、预览（有裁切或打码时还有未裁切、未打码的底图）的 key，和生成它们用的裁切框、打码。 */
 export function deriveTargets(asset: Pick<AssetRow, "id" | "derived_rev" | "crop_x" | "crop_y" | "crop_w" | "crop_h" | "mask">) {
@@ -119,9 +116,6 @@ async function pruneBases(env: Env, assetId: string, keep: string | undefined) {
 	if (stale.length) await env.PHOTOS.delete(stale);
 }
 
-/** 生成预览用的长边：“加载原图”换过全尺寸预览的照片保持原图尺寸。 */
-export const previewEdgeOf = (a: Pick<AssetRow, "preview_target">) => Math.max(PREVIEW_LONG_EDGE, a.preview_target ?? 0);
-
 /** 剩下的时间不够这么多就不转码了。 */
 const MIN_TRANSCODE_TIMEOUT_MS = 30_000;
 
@@ -153,8 +147,7 @@ export async function processAsset(
 	const kind = asset.kind === "video" ? "video" : primary.role === "raw" ? "raw" : "image";
 	const targets = deriveTargets(asset);
 
-	const previewEdge = previewEdgeOf(asset);
-	const dr = await proc.derive({ inputKey: primary.r2_key, kind, rotation: asset.rotation, ...targets, previewEdge });
+	const dr = await proc.derive({ inputKey: primary.r2_key, kind, rotation: asset.rotation, ...targets });
 	seconds += dr.containerSeconds;
 	if (!dr.ok || !dr.value) throw new JobError(`derive: ${dr.error}`, seconds);
 	const d = dr.value;
@@ -202,8 +195,8 @@ export async function processAsset(
 				width = ?5, height = ?6, duration_ms = ?7,
 				lat = CASE WHEN meta_locked & 2 THEN lat ELSE ?8 END,
 				lon = CASE WHEN meta_locked & 2 THEN lon ELSE ?9 END,
-				camera = ?10, lens = ?11, content_identifier = ?12, updated_at = ?13, preview_edge = ?15,
-				burst_id = COALESCE(?16, burst_id), traits = ?17
+				camera = ?10, lens = ?11, content_identifier = ?12, updated_at = ?13,
+				burst_id = COALESCE(?15, burst_id), traits = ?16
 			 WHERE id = ?14`,
 		).bind(
 			parsed.takenAt,
@@ -219,7 +212,6 @@ export async function processAsset(
 			parsed.contentIdentifier ?? videoParsed?.contentIdentifier ?? null,
 			now,
 			asset.id,
-			previewEdge,
 			parsed.burstUuid,
 			traits,
 		),
@@ -398,9 +390,8 @@ async function mergeLivePhoto(env: Env, asset: AssetRow, cid: string): Promise<b
 }
 
 /**
- * rotate 任务：只按新的角度 / 裁切 / 打码 / 尺寸重新生成缩略图和预览（1 次 derive），不重读元数据、不转码。
- * 查看器的“加载原图”也用它（角度不变，按 preview_target 生成原图尺寸的预览，替换原来的预览）。
- * 角度、尺寸和版本号在运行时读取，所以连续旋转多次只需要最后一次的结果。
+ * rotate 任务：只按新的角度 / 裁切 / 打码重新生成缩略图和预览（1 次 derive），不重读元数据、不转码。
+ * 角度和版本号在运行时读取，所以连续旋转多次只需要最后一次的结果。
  */
 export async function rotateAsset(
 	job: RunningJob,
@@ -422,14 +413,12 @@ export async function rotateAsset(
 	const rev = asset.derived_rev;
 	const targets = deriveTargets(asset);
 	const written = [targets.thumbKey, targets.previewKey, ...(targets.baseKey ? [targets.baseKey] : [])];
-	const previewEdge = previewEdgeOf(asset);
 	const dr = await getProcessor(env, job.slot).derive({
 		inputKey: primary.r2_key,
 		kind: primary.role === "raw" ? "raw" : "image",
 		rotation: asset.rotation,
 		...targets,
 		skipFingerprint: true, // 指纹按旋转之前的图像计算，不变
-		previewEdge,
 	});
 	if (!dr.ok || !dr.value) throw new JobError(`derive: ${dr.error}`, dr.containerSeconds);
 	const d = dr.value;
@@ -443,10 +432,7 @@ export async function rotateAsset(
 
 	const old = files.filter((f) => (f.role === "thumb" || f.role === "preview") && !written.includes(f.r2_key));
 	const ts = Date.now();
-	await env.DB.batch([
-		...replaceDerivedFiles(env, asset.id, targets, d, ts),
-		env.DB.prepare("UPDATE assets SET preview_edge = ? WHERE id = ?").bind(previewEdge, asset.id),
-	]);
+	await env.DB.batch([...replaceDerivedFiles(env, asset.id, targets, d, ts)]);
 	if (old.length) await env.PHOTOS.delete(old.map((f) => f.r2_key));
 	await pruneBases(env, asset.id, targets.baseKey);
 	return { containerSeconds: dr.containerSeconds };
@@ -510,8 +496,7 @@ export async function livephotoAsset(
 	written.add(targets.thumbKey);
 	written.add(targets.previewKey);
 	written.add(derivedKey(asset.id, "faces", rev, "webp")); // saveFaces 可能写的人脸拼图，失败时一起删
-	const previewEdge = previewEdgeOf(asset);
-	const dr = await proc.derive({ inputKey: posterKey, kind: "image", rotation: 0, ...targets, previewEdge });
+	const dr = await proc.derive({ inputKey: posterKey, kind: "image", rotation: 0, ...targets });
 	seconds += dr.containerSeconds;
 	if (!dr.ok || !dr.value) return fail(`derive: ${dr.error}`);
 	const d = dr.value;
@@ -555,8 +540,8 @@ export async function livephotoAsset(
 			// 条目变成 Live Photo，尺寸换成封面的（抽帧时已经转正，rotation 仍是 0）
 			env.DB.prepare(
 				`UPDATE assets SET kind = 'live', derived_rev = ?, width = ?, height = ?, status = 'ready',
-					preview_edge = ?, meta_locked = meta_locked | ${LOCK_TIME | LOCK_LOCATION}, updated_at = ? WHERE id = ?`,
-			).bind(rev, p.out.width, p.out.height, previewEdge, now, asset.id),
+					meta_locked = meta_locked | ${LOCK_TIME | LOCK_LOCATION}, updated_at = ? WHERE id = ?`,
+			).bind(rev, p.out.width, p.out.height, now, asset.id),
 			env.DB.prepare("DELETE FROM livephoto_specs WHERE asset_id = ?").bind(asset.id),
 			...replaceSearchRow(env, asset.id, `${names} ${posterName}`.trim()),
 		]);

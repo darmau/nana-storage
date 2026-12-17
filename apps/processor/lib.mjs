@@ -30,9 +30,6 @@ import {
  * 容器的任务（都是 POST，请求体是原始文件）：
  *   /tasks/meta       → JSON { meta, sha256, size, crc32 }
  *   /tasks/derive     → JSON { meta, sha256, size, crc32, width, height, thumb, preview, fp }（图片为 base64 webp）
- *                       x-preview-edge：预览长边（默认 3840，“加载原图”时是原图尺寸，最大 16383）。
- *                       x-preview-transport: stream 时预览不放进 JSON（全尺寸预览有十几 MB，base64 进 JSON 太占 Worker 内存）：
- *                       响应体是 JSON 加紧跟着的预览字节，x-json-length 是 JSON 的字节数。
  *                       x-fingerprint: skip 时指纹和人脸都不算（旋转只重做缩略图）。算失败时 fp / faces 为 null，不影响其他结果。
  *                       x-mask：打码的笔画（mask.mjs），缩略图和预览上盖住的地方用 LaMa 修复补全；指纹和人脸照样按没打码的图算。
  *                       响应里的 mask 原样带回实际用过的笔画，Worker 据此确认（旧版容器不认这个头，不能悄悄生成没打码的预览）。
@@ -49,7 +46,6 @@ import {
 
 const THUMB_BOX = "1440x480>"; // 时间线缩略图：高度 480（2x 屏上约 240px 行高）
 const PREVIEW_EDGE = 3840; // 查看器用，覆盖 4K / iPad 全屏。和 shared 的 PREVIEW_LONG_EDGE 一致
-const WEBP_MAX_EDGE = 16383;
 const WEBP_Q = 80;
 // effort=2：编码时间比默认的 4 少一半左右（3840 的预览每张少约 0.7 秒），文件大 4–6%，画质几乎一样（SSIM 0.980 → 0.978）。
 // effort 3 和 4 一样慢，2 是分界线。
@@ -338,22 +334,20 @@ const header = async (path, field) => Number((await run("vipsheader", ["-f", fie
  * mask：打码的笔画（parseMask 的结果，相对于旋转之前的整张图），null 不打码。
  * 裁切或打码时另外输出底图（旋转之后的整张图，不打码）。返回的 unrotated 是没有打码的，指纹和人脸用它。
  */
-async function deriveImages(source, dir, rotation, edge = PREVIEW_EDGE, onThumb, crop = null, mask = null) {
+async function deriveImages(source, dir, rotation, onThumb, crop = null, mask = null) {
 	const preview = join(dir, "preview.webp");
-	// 全尺寸预览要解码、编码几千万像素，给更多时间（Worker 那边的总超时也相应放宽）
-	const big = edge > PREVIEW_EDGE;
 	// ">" 只缩小不放大
-	await run("vipsthumbnail", [source, "-s", `${edge}x${edge}>`, "-o", `${preview}[${WEBP_OPTS}]`], {
-		timeoutMs: big ? 120_000 : 60_000,
+	await run("vipsthumbnail", [source, "-s", `${PREVIEW_EDGE}x${PREVIEW_EDGE}>`, "-o", `${preview}[${WEBP_OPTS}]`], {
+		timeoutMs: 60_000,
 	});
 	let previewSrc = preview;
 	if (mask) {
 		previewSrc = join(dir, "preview-mask.webp");
-		await applyMask(preview, previewSrc, dir, mask, big);
+		await applyMask(preview, previewSrc, dir, mask);
 	}
 	if (rotation) {
 		const rotated = join(dir, "preview-rot.webp");
-		await run("vips", ["rot", previewSrc, `${rotated}[${WEBP_OPTS}]`, `d${rotation}`], { timeoutMs: big ? 90_000 : 30_000 });
+		await run("vips", ["rot", previewSrc, `${rotated}[${WEBP_OPTS}]`, `d${rotation}`], { timeoutMs: 30_000 });
 		previewSrc = rotated;
 	}
 	// 旋转之后、裁切之前的尺寸：Worker 在没有 EXIF 尺寸时拿它当照片尺寸
@@ -371,7 +365,7 @@ async function deriveImages(source, dir, rotation, edge = PREVIEW_EDGE, onThumb,
 		const [left, top, w, h] = cropPixels(crop, width, height);
 		const cropped = join(dir, "preview-crop.webp");
 		await run("vips", ["crop", previewSrc, `${cropped}[${WEBP_OPTS}]`, String(left), String(top), String(w), String(h)], {
-			timeoutMs: big ? 90_000 : 30_000,
+			timeoutMs: 30_000,
 		});
 		previewSrc = cropped;
 	}
@@ -387,7 +381,7 @@ async function deriveImages(source, dir, rotation, edge = PREVIEW_EDGE, onThumb,
  * 容器耗时和照片分辨率无关。填充放大回区域尺寸、嵌进全尺寸画布，按蒙版混合。
  * 混合以原图为第一个输入，色彩配置（ICC）跟着它保留，和不打码的预览一样。
  */
-async function applyMask(src, out, dir, strokes, big) {
+async function applyMask(src, out, dir, strokes) {
 	const W = await header(src, "width");
 	const H = await header(src, "height");
 	let input = src;
@@ -436,15 +430,15 @@ async function applyMask(src, out, dir, strokes, big) {
 	await writeBuffer(fillSmall, netpbm(fillPixels(fill, wsum), tw, th, 3));
 	// 放大回区域尺寸，嵌进全尺寸画布（区域外是黑的，蒙版在那里都是 0，不会用到）
 	const fillRegion = join(dir, "mask-fill-region.v");
-	await run("vips", ["thumbnail", fillSmall, fillRegion, String(rw), "--height", String(rh), "--size", "force"], { timeoutMs: big ? 90_000 : 30_000 });
+	await run("vips", ["thumbnail", fillSmall, fillRegion, String(rw), "--height", String(rh), "--size", "force"], { timeoutMs: 30_000 });
 	const fillBig = join(dir, "mask-fill-big.v");
-	await run("vips", ["embed", fillRegion, fillBig, String(rx), String(ry), String(W), String(H), "--extend", "black"], { timeoutMs: big ? 90_000 : 30_000 });
+	await run("vips", ["embed", fillRegion, fillBig, String(rx), String(ry), String(W), String(H), "--extend", "black"], { timeoutMs: 30_000 });
 	// 蒙版取反：1 保留原图，0 用填充（ifthenelse 以原图为第一个输入）；从小图放大，边缘自然羽化
 	const keepSmall = join(dir, "mask-keep.pgm");
 	await writeBuffer(keepSmall, netpbm(smallMask.map((v) => 255 - v), mw, mh, 1));
 	const keepBig = join(dir, "mask-keep-big.v");
-	await run("vips", ["thumbnail", keepSmall, keepBig, String(W), "--height", String(H), "--size", "force"], { timeoutMs: big ? 90_000 : 30_000 });
-	await run("vips", ["ifthenelse", keepBig, input, fillBig, `${out}[${WEBP_OPTS}]`, "--blend"], { timeoutMs: big ? 120_000 : 30_000 });
+	await run("vips", ["thumbnail", keepSmall, keepBig, String(W), "--height", String(H), "--size", "force"], { timeoutMs: 30_000 });
+	await run("vips", ["ifthenelse", keepBig, input, fillBig, `${out}[${WEBP_OPTS}]`, "--blend"], { timeoutMs: 30_000 });
 }
 
 /** 裁切框换算成像素（left, top, width, height），至少 1 像素、不超出图片。 */
@@ -629,7 +623,6 @@ export async function metaTask(input) {
  * kind：image | raw | video。mode：
  *   full  元数据 + 缩略图 + 预览 + 指纹 + 人脸（视频不认人脸）
  *   skip  不算指纹和人脸（旋转只重做缩略图）
- * previewEdge：预览长边（默认 3840，“加载原图”时是原图尺寸，最大 16383）。
  * crop：裁切框（parseCrop 的结果），null 不裁切。
  * mask：打码的笔画（x-mask 的原始字符串，见 mask.mjs），null 不打码；body.mask 原样带回，表示确实打过码。
  * 裁切或打码时多一张未裁切、未打码的底图 basePath，否则为 null。
@@ -640,12 +633,11 @@ export async function metaTask(input) {
 export async function deriveTask(
 	input,
 	dir,
-	{ kind, rotation = 0, mode = "full", previewEdge = PREVIEW_EDGE, crop = null, mask = null, onStep = () => {} },
+	{ kind, rotation = 0, mode = "full", crop = null, mask = null, onStep = () => {} },
 ) {
 	if (![0, 90, 180, 270].includes(rotation)) throw new Error("bad rotation");
 	const strokes = parseMask(mask);
 	if (!["full", "skip"].includes(mode)) throw new Error("bad mode");
-	if (!Number.isInteger(previewEdge) || previewEdge < 1 || previewEdge > WEBP_MAX_EDGE) throw new Error("bad preview edge");
 	onStep("decode");
 	const meta = await exif(input.path);
 	let source = input.path;
@@ -658,7 +650,6 @@ export async function deriveTask(
 		source,
 		dir,
 		rotation,
-		previewEdge,
 		(path) => onStep("thumb", path),
 		crop,
 		strokes,

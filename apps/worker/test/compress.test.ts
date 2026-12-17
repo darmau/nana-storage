@@ -16,13 +16,13 @@ const sha = (n: number) => String(n).padStart(64, "0");
 async function seed(
 	n: number,
 	size: number,
-	opts: { mime?: string; kind?: string; deleted?: number; width?: number; height?: number; previewTarget?: number } = {},
+	opts: { mime?: string; kind?: string; deleted?: number; width?: number; height?: number } = {},
 ) {
 	await env.DB.batch([
 		env.DB.prepare(
-			`INSERT INTO assets (id, kind, status, local_day, taken_at, width, height, preview_target, deleted_at, created_at, updated_at)
-			 VALUES (?, ?, 'ready', '2024-05-01', 1, ?, ?, ?, ?, 0, 0)`,
-		).bind(id(n), opts.kind ?? "photo", opts.width ?? 4, opts.height ?? 3, opts.previewTarget ?? null, opts.deleted ?? null),
+			`INSERT INTO assets (id, kind, status, local_day, taken_at, width, height, deleted_at, created_at, updated_at)
+			 VALUES (?, ?, 'ready', '2024-05-01', 1, ?, ?, ?, 0, 0)`,
+		).bind(id(n), opts.kind ?? "photo", opts.width ?? 4, opts.height ?? 3, opts.deleted ?? null),
 		env.DB.prepare(
 			"INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, sha256, original_name, created_at) VALUES (?, ?, 'original', ?, ?, ?, ?, ?, 0)",
 		).bind(`F${n}`, id(n), `o/${id(n)}/F${n}`, opts.mime ?? "image/jpeg", size, sha(n), `IMG_${n}.${opts.mime === "image/png" ? "PNG" : "JPG"}`),
@@ -270,8 +270,8 @@ describe("original compression", () => {
 	});
 
 	it("downscales only when the original long edge exceeds the chosen limit", async () => {
-		// 文件里存的是 8000×6000，显示方向是竖的；全尺寸预览比缩小后的长边还大
-		await seed(1, 12 * MB, { width: 6000, height: 8000, previewTarget: 8000 });
+		// 文件里存的是 8000×6000，显示方向是竖的
+		await seed(1, 12 * MB, { width: 6000, height: 8000 });
 		await seed(2, 12 * MB, { width: 6000, height: 8000 });
 		fake.result = (size, s) => ({ sha256: s, size, width: 8000, height: 6000, skipped: s === sha(2) ? "extra-data" : "not-smaller", out: null });
 		await call("POST", "/compress", { ids: [id(1), id(2)] });
@@ -293,8 +293,8 @@ describe("original compression", () => {
 		expect(fake.maxEdge.at(-1)).toBe(6000);
 		expect((await jobOf(1))!.status).toBe("done");
 		expect(await original(1)).toMatchObject({ mime: "image/webp", size: 6 * MB, compress_state: 1, compress_skip: null, source_sha256: sha(1), source_size: 12 * MB });
-		const a = await env.DB.prepare("SELECT width, height, preview_target FROM assets WHERE id = ?").bind(id(1)).first();
-		expect(a).toEqual({ width: 4500, height: 6000, preview_target: 6000 }); // 显示方向不变
+		const a = await env.DB.prepare("SELECT width, height FROM assets WHERE id = ?").bind(id(1)).first();
+		expect(a).toEqual({ width: 4500, height: 6000 }); // 显示方向不变
 
 		// 缩小之后不再超过上限，不会再处理
 		await env.DB.prepare("DELETE FROM jobs").run();
