@@ -42,11 +42,11 @@ pnpm run ci     # 成本规则 + i18n + 类型检查 + 全部测试 + 前端构�
 
 ## 本网站
 
-网站在仓库的 `site/` 目录（Astro + Starlight），不属于 pnpm 工作区：
+网站在仓库的 `site/` 目录（Astro + Starlight），使用独立的 pnpm 工作区：
 
 ```bash
 cd site
-pnpm install --ignore-workspace
+pnpm install
 pnpm dev
 ```
 

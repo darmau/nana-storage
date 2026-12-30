@@ -7,7 +7,7 @@
 在仓库根目录运行：
 
 ```sh
-npx pnpm@12.6.0 --filter @nana/extension build
+npx pnpm@12.31.0 --filter @nana/extension build
 ```
 
 然后：

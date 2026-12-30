@@ -35,7 +35,7 @@ jobs:
           echo "parent=$parent" >> "$GITHUB_OUTPUT"
           [ -n "$parent" ] || echo "不是 fork，跳过。"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         if: steps.up.outputs.parent != ''
         with:
           ref: main

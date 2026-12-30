@@ -42,11 +42,11 @@ End-to-end and browser tests are described in the README's testing section.
 
 ## This website
 
-The website lives in `site/` (Astro + Starlight), outside the pnpm workspace:
+The website lives in `site/` (Astro + Starlight), in its own pnpm workspace:
 
 ```bash
 cd site
-pnpm install --ignore-workspace
+pnpm install
 pnpm dev
 ```
 
