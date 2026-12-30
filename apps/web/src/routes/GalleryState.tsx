@@ -1,14 +1,25 @@
-import { type InfiniteData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Modal } from "../library/Modal";
+import { confirmDialog } from "../ui/confirm";
+import { type QueryClient, type InfiniteData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useRouterState, useSearch } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { api, errorText } from "../api";
 import { t } from "../i18n";
 import { coverUrl, type ListSource, type Page } from "../library/queries";
-import { thumbUrl } from "../timeline/types";
 
 export type Visit = { path: string; label: string; asset: string | null; rev: number; position: number; visited: number; visits: number; pinned: number };
 export const visitsQuery = { queryKey: ["gallery", "visits"], queryFn: () => api<Visit[]>("/gallery/visits"), staleTime: 30000 };
-type Portrait = { id: string; name: string; folder: string | null; label: string; cover: string | null; sample: string | null; recursive: number };
+type Portrait = {
+	sources: string[];
+	manual: string | null;
+	id: string;
+	name: string;
+	folder: string | null;
+	label: string;
+	cover: string | null;
+	sample: string | null;
+	recursive: number;
+};
 export const portraitsQuery = { queryKey: ["gallery", "portraits"], queryFn: () => api<Portrait[]>("/gallery/portraits") };
 export function Pins() {
 	const pins = useQuery(visitsQuery).data?.filter((v) => v.pinned);
@@ -71,120 +82,202 @@ export function Bookmark({ label, source }: { label?: string; source: ListSource
 	);
 }
 
-export function FolderPortrait({ folder, label }: { folder: string; label: string }) {
-	const { data, error } = useQuery(portraitsQuery);
+type Recognition = { id: string; name: string; cover: string | null; linked: string | null };
+const recognizedQuery = { queryKey: ["gallery", "suggestions"], queryFn: () => api<Recognition[]>("/gallery/suggestions") };
+export async function editPortrait(qc: QueryClient, json: object) {
+	const result = await api<{ id: string }>("/gallery/portraits", { method: "POST", json });
+	for (const queryKey of [
+		["gallery", "portraits"],
+		["gallery", "suggestions"],
+		["gallery", "visits"],
+		["list", "portrait"],
+	])
+		void qc.invalidateQueries({ queryKey });
+	return result;
+}
+
+export function PortraitPicker({
+	folder,
+	assets,
+	source,
+	onClose,
+	onDone,
+}: {
+	folder?: { id: string; name: string };
+	assets?: string[];
+	source?: string;
+	onClose: () => void;
+	onDone?: () => void;
+}) {
 	const qc = useQueryClient();
-	const [open, setOpen] = useState(false);
-	const [portrait, select] = useState("");
+	const { data, error } = useQuery(portraitsQuery);
+	const groups = useQuery(recognizedQuery);
+	const [q, setQ] = useState("");
 	const [recursive, setRecursive] = useState(true);
-	const [name, setName] = useState(label);
 	const change = useMutation({
-		mutationFn: (json: object) => api("/gallery/portraits", { method: "POST", json }),
+		mutationFn: (target: object) => editPortrait(qc, { folder: folder?.id, assets, recursive, portrait: source, ...target }),
 		onSuccess: () => {
-			void qc.invalidateQueries({ queryKey: portraitsQuery.queryKey });
-			void qc.invalidateQueries({ queryKey: ["list", "portrait"] });
-			setOpen(false);
-			select("");
+			onDone?.();
+			onClose();
 		},
 	});
-	const links = data?.filter((x) => x.folder === folder) ?? [];
+	const matches = (name: string) => name.toLowerCase().includes(q.trim().toLowerCase());
+	const linked = new Set(data?.filter((x) => folder && x.folder === folder.id).map((x) => x.id));
+	const list = source ? [] : [...new Map(data?.map((x) => [x.id, x])).values()].filter((p) => matches(p.name));
+	const faces = groups.data?.filter((p) => !p.linked && matches(p.name)) ?? [];
+	const name = q.trim() || folder?.name || "";
+	const exact = (p: { name: string }) => p.name.toLowerCase() === name.toLowerCase();
+	list.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+	faces.sort((a, b) => Number(exact(b)) - Number(exact(a)));
+	const row = (key: string, label: string, cover: string | null, action: object, disabled = false) => (
+		<button
+			type="button"
+			key={key}
+			className="flex w-full items-center gap-3 rounded-xl p-2 text-left hover:bg-surface disabled:opacity-50"
+			disabled={disabled || change.isPending}
+			onClick={() => change.mutate(action)}
+		>
+			{cover ? (
+				<img loading="lazy" alt="" src={coverUrl(cover)!} className="h-12 w-12 rounded-lg object-cover" />
+			) : (
+				<span className="grid h-12 w-12 place-items-center rounded-lg bg-surface">{label[0]}</span>
+			)}
+			<span className="truncate">{label}</span>
+			{disabled && <span className="ml-auto text-xs">{t.gallery.linked}</span>}
+		</button>
+	);
+	return (
+		<Modal title={folder ? t.gallery.linkPerson : source ? t.gallery.connectFace : t.gallery.addPhotos} onClose={onClose}>
+			<div className="space-y-3">
+				<input
+					autoFocus
+					type="search"
+					value={q}
+					maxLength={160}
+					onChange={(e) => setQ(e.target.value)}
+					placeholder={t.gallery.findPerson}
+					className="w-full rounded-xl bg-surface px-4 py-3"
+				/>
+				{folder && (
+					<label className="flex items-center gap-2 text-sm">
+						<input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} />
+						{t.gallery.includeSubfolders}
+					</label>
+				)}
+
+				{(error || change.error || groups.error) && <p className="text-danger">{errorText(error || change.error || groups.error)}</p>}
+				<div className="max-h-[50dvh] overflow-y-auto" key={q}>
+					{list.length > 0 && <h3 className="py-2 text-sm font-bold">{t.gallery.myPeople}</h3>}
+					{list.map((p) => row(p.id, p.name, p.cover ?? p.sample ?? p.manual, { portrait: p.id }, linked.has(p.id)))}
+					{faces.length > 0 && (
+						<>
+							<h3 className="py-2 text-sm font-bold">{t.gallery.recognition}</h3>
+							<p className="text-sm text-muted">{t.gallery.reviewHint}</p>
+						</>
+					)}
+					{faces.map((p) => row(p.id, p.name, p.cover, { person: p.id }))}
+					{!list.length && !faces.length && source && <p className="text-muted">{t.gallery.noCandidates}</p>}
+					{!source && name && data && !list.some(exact) && (
+						<button className="btn mt-3 max-w-full" disabled={change.isPending} onClick={() => change.mutate({ name })}>
+							+ {t.gallery.newPerson} · {name}
+						</button>
+					)}
+				</div>
+			</div>
+		</Modal>
+	);
+}
+
+export function FolderPortrait({ folder, label }: { folder: string; label: string }) {
+	const { data } = useQuery(portraitsQuery);
+	const qc = useQueryClient();
+	const [open, setOpen] = useState(false);
+	const change = useMutation({ mutationFn: (portrait: string) => editPortrait(qc, { folder, portrait, remove: true }) });
 	return (
 		<div className="flex flex-wrap items-center gap-3 text-sm">
-			{links.map((p) => (
-				<Link key={p.id} to="/portraits/$id" params={{ id: p.id }} className="font-medium text-accent-ink">
-					{p.name} ›
-				</Link>
-			))}
-			<button className="text-muted hover:text-fg" onClick={() => setOpen(!open)}>
-				{open ? t.gallery.close : t.gallery.linkPerson}
-			</button>
-			{open && (
-				<form
-					className="flex w-full flex-wrap items-center gap-3 rounded-xl bg-surface p-4"
-					onSubmit={(e) => {
-						e.preventDefault();
-						change.mutate({ folder, portrait: portrait || undefined, name: portrait ? undefined : name, recursive });
-					}}
-				>
-					<select className="rounded-lg bg-card p-2" value={portrait} onChange={(e) => select(e.target.value)} aria-label={t.gallery.person}>
-						<option value="">{t.gallery.newPerson}</option>
-						{[...new Map(data?.map((x) => [x.id, x])).values()]
-							.filter((x) => !links.some((l) => l.id === x.id))
-							.map((x) => (
-								<option key={x.id} value={x.id}>
-									{x.name}
-								</option>
-							))}
-					</select>
-					{!portrait && (
-						<input
-							className="min-w-0 rounded-lg bg-card p-2"
-							required
-							maxLength={160}
-							value={name}
-							aria-label={t.gallery.nameOrAlias}
-							onChange={(e) => setName(e.target.value)}
-						/>
-					)}
-					<label>
-						<input type="checkbox" checked={recursive} onChange={(e) => setRecursive(e.target.checked)} /> {t.gallery.includeSubfolders}
-					</label>
-					<button className="btn-primary" disabled={change.isPending || !data}>
-						{t.gallery.link}
-					</button>
-					{links.map((p) => (
+			{data
+				?.filter((p) => p.folder === folder)
+				.map((p) => (
+					<span key={p.id} className="flex items-center gap-2 rounded-full bg-surface px-3 py-1">
+						<Link to="/portraits/$id" params={{ id: p.id }} className="font-medium text-accent-ink">
+							{p.name} ›
+						</Link>
 						<button
-							type="button"
-							className="btn"
-							key={p.id}
+							aria-label={t.gallery.unlink + " " + p.name}
+							title={t.gallery.unlink}
 							disabled={change.isPending}
-							onClick={() => change.mutate({ folder, portrait: p.id, remove: true, recursive: false })}
+							onClick={async () => {
+								if (await confirmDialog({ title: t.gallery.unlink + " · " + p.name, message: t.gallery.unlinkHint, confirmLabel: t.gallery.unlink }))
+									change.mutate(p.id);
+							}}
 						>
-							{t.gallery.unlink} · {p.name}
+							×
 						</button>
-					))}
-					{(change.error || error) && <span className="text-danger">{errorText(change.error || error)}</span>}
-				</form>
-			)}
+					</span>
+				))}
+			<button className="text-muted hover:text-fg" onClick={() => setOpen(true)}>
+				{t.gallery.linkPerson}
+			</button>
+			{open && <PortraitPicker folder={{ id: folder, name: label }} onClose={() => setOpen(false)} />}
+			{change.error && <span className="text-danger">{errorText(change.error)}</span>}
 		</div>
 	);
 }
 
+export function RecognitionLinks({ portrait, sources }: { portrait: string; sources: string[] }) {
+	const qc = useQueryClient();
+	const [open, setOpen] = useState(false);
+	const { data } = useQuery({ ...recognizedQuery, enabled: !!sources.length });
+	const change = useMutation({ mutationFn: (person: string) => editPortrait(qc, { portrait, person, remove: true }) });
+	return (
+		<div className="flex flex-wrap items-center gap-3 text-sm">
+			{sources.map((id) => (
+				<button key={id} className="btn" disabled={change.isPending} onClick={() => change.mutate(id)}>
+					{t.gallery.unlink} · {data?.find((p) => p.id === id)?.name ?? t.gallery.recognition}
+				</button>
+			))}
+			<button className="text-accent-ink" onClick={() => setOpen(true)}>
+				{t.gallery.connectFace}
+			</button>
+			{open && <PortraitPicker source={portrait} onClose={() => setOpen(false)} />}
+			{change.error && <span className="text-danger">{errorText(change.error)}</span>}
+		</div>
+	);
+}
 export function PortraitShelf({ home = false }: { home?: boolean }) {
 	const { data, error } = useQuery(portraitsQuery);
 	const visits = useQuery(visitsQuery).data ?? [];
-	const suggestions = useQuery({
-		queryKey: ["gallery", "suggestions"],
-		queryFn: () => api<{ id: string; name: string; cover: string | null }[]>("/gallery/suggestions"),
-		enabled: home,
-	});
+	const [q, setQ] = useState("");
 	const cards = new Map<string, { label: string; url: string | null; rank: number }>();
-	for (const v of visits)
-		if (home && v.path.startsWith("/people/") && v.asset)
-			cards.set(v.path, { label: v.label, url: thumbUrl(v.asset, v.rev), rank: v.visits + v.pinned * 100000 });
 	for (const p of data ?? []) {
 		const path = "/portraits/" + p.id,
 			v = visits.find((x) => x.path === path);
 		const old = cards.get(path);
 		cards.set(path, {
 			label: p.name,
-			url: coverUrl(p.cover) ?? old?.url ?? coverUrl(p.sample) ?? (v?.asset ? thumbUrl(v.asset, v.rev) : null),
+			url: coverUrl(p.cover) ?? old?.url ?? coverUrl(p.sample) ?? coverUrl(p.manual),
 			rank: (v?.visits ?? 0) + (v?.pinned ?? 0) * 100000,
 		});
 	}
-	if (home && Array.isArray(suggestions.data))
-		for (const p of suggestions.data) {
-			const path = "/people/" + p.id;
-			if (p.cover && !cards.has(path) && !data?.some((x) => x.name === p.name)) cards.set(path, { label: p.name, url: coverUrl(p.cover), rank: -1 });
-		}
 	if (!cards.size) return home ? null : <p className="text-sm text-muted">{error ? errorText(error) : t.gallery.portraitHint}</p>;
 	return (
 		<section>
-			<Link to="/people" className="mb-3 block text-lg font-bold">
-				{t.gallery.myPeople} ›
-			</Link>
+			{home ? (
+				<Link to="/people" className="mb-3 block text-lg font-bold">
+					{t.gallery.myPeople} ›
+				</Link>
+			) : (
+				<input
+					type="search"
+					className="mb-4 w-full max-w-lg rounded-full bg-surface px-4 py-3"
+					placeholder={t.gallery.findPerson}
+					value={q}
+					onChange={(e) => setQ(e.target.value)}
+				/>
+			)}
 			<div className={home ? "flex gap-3 overflow-x-auto pb-2" : "grid grid-cols-3 gap-3 sm:grid-cols-5 xl:grid-cols-7"}>
 				{[...cards]
+					.filter(([, p]) => p.label.toLowerCase().includes(q.trim().toLowerCase()))
 					.sort((a, b) => b[1].rank - a[1].rank)
 					.slice(0, home ? 16 : undefined)
 					.map(([path, p]) => (

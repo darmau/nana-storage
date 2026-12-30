@@ -10,7 +10,6 @@ import { TypeFilter, useTypeFilter, withType } from "../library/TypeFilter";
 import { FaceAvatar, invalidatePeople, mergePeople, peopleQuery, type Person, personName, personQuery, renamePerson } from "../people/model";
 import { PersonPicker } from "../people/PersonPicker";
 import { ReviewDialog } from "../people/ReviewDialog";
-import { CleanupDialog } from "../people/CleanupDialog";
 import { RebuildDialog } from "../people/RebuildDialog";
 import { alertDialog, confirmDialog } from "../ui/confirm";
 import { type MenuItem, openContextMenu } from "../ui/ContextMenu";
@@ -25,7 +24,6 @@ function usePersonActions() {
 	const navigate = useNavigate();
 	const [merging, setMerging] = useState<Person | null>(null);
 	const [reviewing, setReviewing] = useState<Person | null>(null);
-	const [cleaning, setCleaning] = useState<Person | null>(null);
 
 	const patch = async (p: Person, body: Record<string, unknown>) => {
 		try {
@@ -53,7 +51,6 @@ function usePersonActions() {
 			onSelect: () => void patch(p, { favorite: !p.favorite }),
 		},
 		review: { label: t.people.review, icon: <IconCheck size={18} />, onSelect: () => setReviewing(p) },
-		cleanup: { label: t.people.cleanup, icon: <IconCheck size={18} />, onSelect: () => setCleaning(p) },
 		merge: { label: t.people.mergeWith, icon: <IconMerge size={18} />, onSelect: () => setMerging(p) },
 		hide: { label: p.hidden ? t.people.unhide : t.people.hide, icon: <IconEyeOff size={18} />, onSelect: () => void toggleHidden(p) },
 	});
@@ -61,7 +58,6 @@ function usePersonActions() {
 	const dialogs = (
 		<>
 			{reviewing && <ReviewDialog person={reviewing} onClose={() => setReviewing(null)} />}
-			{cleaning && <CleanupDialog person={cleaning} onClose={() => setCleaning(null)} />}
 			{merging && (
 				<PersonPicker
 					title={t.people.mergeInto(personName(merging))}
@@ -93,6 +89,23 @@ function usePersonActions() {
  * 只在打开时请求一次，不轮询。
  */
 export function PeoplePage() {
+	const [faces, setFaces] = useState(false);
+	useDocumentTitle(t.people.title);
+	return (
+		<div className="space-y-5">
+			<div className="flex gap-2">
+				<button className={faces ? "btn" : "btn-primary"} onClick={() => setFaces(false)}>
+					{t.gallery.myPeople}
+				</button>
+				<button className={faces ? "btn-primary" : "btn"} onClick={() => setFaces(true)}>
+					{t.gallery.recognition}
+				</button>
+			</div>
+			{faces ? <RecognitionPage /> : <PortraitShelf />}
+		</div>
+	);
+}
+function RecognitionPage() {
 	const [showHidden, setShowHidden] = useState(false);
 	const [rebuilding, setRebuilding] = useState(false);
 	useDocumentTitle(showHidden ? t.people.hiddenPeople : t.people.title);
@@ -120,7 +133,6 @@ export function PeoplePage() {
 			a.rename,
 			a.favorite,
 			a.review,
-			a.cleanup,
 			a.merge,
 			"sep",
 			a.hide,
@@ -145,13 +157,7 @@ export function PeoplePage() {
 	return (
 		<div className="space-y-6">
 			{selected && (
-				<PeopleSelectionBar
-					selected={selected}
-					all={data?.items ?? []}
-					hidden={showHidden}
-					onChange={setSelected}
-					onDone={() => setSelected(null)}
-				/>
+				<PeopleSelectionBar selected={selected} all={data?.items ?? []} hidden={showHidden} onChange={setSelected} onDone={() => setSelected(null)} />
 			)}
 			<div className="flex items-center gap-2 pt-1">
 				{showHidden ? (
@@ -163,7 +169,7 @@ export function PeoplePage() {
 						<h1>{t.people.hidden}</h1>
 					</div>
 				) : (
-					<h1 className="page-title flex-1">{t.people.title}</h1>
+					<h1 className="page-title flex-1">{t.gallery.recognition}</h1>
 				)}
 				{!showHidden && !!data?.hidden && (
 					<button className="btn" onClick={() => switchList(true)}>
@@ -184,30 +190,17 @@ export function PeoplePage() {
 					</button>
 				)}
 			</div>
-			{!showHidden && <PortraitShelf />}
 			{error && <p className="text-danger">{t.common.loadFailed(errorText(error))}</p>}
 			{!data && !error && <PeopleSkeleton />}
 			{data && !data.items.length && (
 				<div className="space-y-2 py-16 text-center text-sm text-muted">
-					{showHidden ? (
-						<p>{t.people.noHidden}</p>
-					) : !data.indexAvailable ? (
-						<p>{t.people.indexUnavailable}</p>
-					) : (
-						<p>{t.people.none}</p>
-					)}
+					{showHidden ? <p>{t.people.noHidden}</p> : !data.indexAvailable ? <p>{t.people.indexUnavailable}</p> : <p>{t.people.none}</p>}
 				</div>
 			)}
 
-			{favorites.length > 0 && (
-				<ul className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-6">
-					{favorites.map((p) => card(p, true))}
-				</ul>
-			)}
+			{favorites.length > 0 && <ul className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-4 lg:grid-cols-6">{favorites.map((p) => card(p, true))}</ul>}
 			{others.length > 0 && (
-				<ul className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-5 lg:grid-cols-7 xl:grid-cols-9">
-					{others.map((p) => card(p))}
-				</ul>
+				<ul className="grid grid-cols-3 gap-x-3 gap-y-5 sm:grid-cols-5 lg:grid-cols-7 xl:grid-cols-9">{others.map((p) => card(p))}</ul>
 			)}
 			{dialogs}
 			{rebuilding && <RebuildDialog onClose={() => setRebuilding(false)} />}
@@ -243,7 +236,8 @@ function PeopleSelectionBar({
 
 	const apply = async () => {
 		const ids = [...selected];
-		if (!hidden && !(await confirmDialog({ title: t.people.hideManyTitle(ids.length), message: t.people.hideMessage, confirmLabel: t.people.hide }))) return;
+		if (!hidden && !(await confirmDialog({ title: t.people.hideManyTitle(ids.length), message: t.people.hideMessage, confirmLabel: t.people.hide })))
+			return;
 		setBusy(true);
 		try {
 			for (let i = 0; i < ids.length; i += HIDE_CHUNK)
@@ -370,7 +364,7 @@ export function PersonPage() {
 				{p && !p.hidden && <Bookmark source={source} label={personName(p)} />}
 				<SlideshowButton key={`${personId}:${type}`} source={source} />
 				{/* “确认更多照片”和“添加名字”在头像旁边有按钮，其余收进“更多” */}
-				{a && <PageActions menu={[a.rename, a.favorite, a.cleanup, a.merge, a.hide]} />}
+				{a && <PageActions menu={[a.rename, a.favorite, a.merge, a.hide]} />}
 			</div>
 			{p && (
 				<div className="flex items-center gap-4">
@@ -390,10 +384,6 @@ export function PersonPage() {
 							<button className="btn" onClick={a!.review.onSelect}>
 								<IconCheck size={18} />
 								{t.people.review}
-							</button>
-							<button className="btn" onClick={a!.cleanup.onSelect}>
-								<IconCheck size={18} />
-								{t.people.cleanup}
 							</button>
 						</div>
 					</div>

@@ -8,7 +8,7 @@ import { coverUrl, folderTreeQuery, type Page } from "../library/queries";
 import { previewUrl, thumbUrl } from "../timeline/types";
 import { IconPlay, IconShuffle } from "../ui/icons";
 import { useDocumentTitle } from "../ui/title";
-import { Bookmark, PortraitShelf, portraitsQuery, visitsQuery } from "./GalleryState";
+import { Bookmark, RecognitionLinks, PortraitShelf, portraitsQuery, visitsQuery } from "./GalleryState";
 import { SlideshowButton } from "./LibraryPages";
 
 const daily = () => {
@@ -260,7 +260,7 @@ export function Shuffle() {
 	const [initial] = useState(seed);
 	const key = value ?? initial;
 	const portraits = useQuery(portraitsQuery);
-	const people = [...new Map(portraits.data?.filter((p) => p.folder).map((p) => [p.id, p])).values()];
+	const people = [...new Map(portraits.data?.filter((p) => p.folder || p.manual).map((p) => [p.id, p])).values()];
 	const person = mode === "person" ? people[key % people.length] : undefined;
 	const source = person
 		? { key: ["portrait", person.id, "all"], path: "/gallery/portraits/" + person.id + "/assets?filter=all" }
@@ -314,7 +314,8 @@ export function PortraitPage() {
 	const { data, error } = useQuery(portraitsQuery);
 	const links = data?.filter((x) => x.id === id);
 	const label = links?.[0]?.name;
-	const [filter, set] = useState("all");
+	const [selectedFilter, set] = useState("all");
+	const filter = selectedFilter === "candidates" && !links?.[0]?.sources.length ? "all" : selectedFilter;
 	const source = { key: ["portrait", id, filter], path: "/gallery/portraits/" + id + "/assets?filter=" + filter };
 	useDocumentTitle(label);
 	if (error) return <p>{errorText(error)}</p>;
@@ -326,7 +327,7 @@ export function PortraitPage() {
 					{t.people.title} ›
 				</Link>
 				<h1 className="page-title mr-auto truncate">{label}</h1>
-				<Bookmark source={source} label={label} />
+				{filter !== "removed" && filter !== "candidates" && <Bookmark source={source} label={label} />}
 				<SlideshowButton source={source} />
 			</div>
 			<div className={rail}>
@@ -349,18 +350,27 @@ export function PortraitPage() {
 					);
 				})}
 			</div>
-			<div className="flex gap-2">
+			<RecognitionLinks portrait={id} sources={links?.[0]?.sources ?? []} />
+			<div className="flex flex-wrap gap-2">
 				{[
 					["all", t.nav.photos],
 					["liked", t.favorites.title],
 					["videos", t.gallery.videos],
+					...(links?.[0]?.sources?.length ? [["candidates", t.gallery.candidates]] : []),
+					["removed", t.gallery.removed],
 				].map(([k, v]) => (
 					<button className={filter === k ? "btn-primary" : "btn"} key={k} onClick={() => set(k!)}>
 						{v}
 					</button>
 				))}
 			</div>
-			<LibraryList key={source.path} source={source} context={{ kind: "library" }} empty={t.people.empty} />
+			{filter === "candidates" && <p className="text-sm text-muted">{t.gallery.reviewHint}</p>}
+			<LibraryList
+				key={source.path}
+				source={source}
+				context={{ kind: "library", portrait: id, view: filter }}
+				empty={filter === "candidates" ? t.gallery.noCandidates : t.gallery.noPhotos}
+			/>
 		</div>
 	);
 }

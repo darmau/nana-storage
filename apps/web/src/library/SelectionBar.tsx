@@ -1,3 +1,4 @@
+import { PortraitPicker, editPortrait } from "../routes/GalleryState";
 import { useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
 import { MAX_LIVE_DURATION_MS } from "@nana/shared";
@@ -52,7 +53,7 @@ import { PersonPicker } from "../people/PersonPicker";
 
 export type BarContext =
 	/** withArchived：列表里可能有归档的照片（文件夹页勾选了“显示归档照片”），归档和取消归档都提供 */
-	| { kind: "library"; withArchived?: boolean; canCompress?: boolean }
+	| { kind: "library"; withArchived?: boolean; canCompress?: boolean; portrait?: string; view?: string }
 	| { kind: "album"; albumId: string; withArchived?: boolean }
 	/** 归档页：只提供“取消归档” */
 	| { kind: "archive" }
@@ -104,7 +105,7 @@ interface Actions {
 	download: (ids: string[]) => void;
 }
 
-type DialogKind = "album" | "folder" | "meta" | "smartSet" | "person" | "compose" | "compress";
+type DialogKind = "portrait" | "album" | "folder" | "meta" | "smartSet" | "person" | "compose" | "compress";
 
 const Ctx = createContext<Actions | null>(null);
 
@@ -159,6 +160,7 @@ export function AssetActionsProvider({ context, children }: { context: BarContex
 	);
 	// 页面每次渲染都会传一个新的 context 对象，按内容固定下来，免得所有格子跟着重渲染
 	const scopeId =
+		(context.kind === "library" ? context.portrait + ":" + context.view : "") +
 		(context.kind === "album" ? context.albumId : context.kind === "person" ? `${context.personId}:${context.name ?? ""}` : "") +
 		("withArchived" in context && context.withArchived ? ":archived" : "") +
 		(context.kind === "library" && context.canCompress ? ":compress" : "");
@@ -177,6 +179,7 @@ export function AssetActionsProvider({ context, children }: { context: BarContex
 					{message}
 				</p>
 			)}
+			{dialog?.kind === "portrait" && <PortraitPicker assets={dialog.ids} onClose={() => setDialog(null)} onDone={clear} />}
 			{dialog?.kind === "album" && (
 				<AlbumPicker
 					onClose={() => setDialog(null)}
@@ -269,6 +272,13 @@ export function AssetActionsProvider({ context, children }: { context: BarContex
  * 右键菜单里的照片操作。右键的是已选中的照片时，对所有选中的照片操作；否则只对这一张。
  * favorite 是右键那张照片的收藏状态（只有单张时用来决定显示“收藏”还是“取消收藏”）。
  */
+function decisions(view?: string) {
+	if (view === "removed") return [{ included: true, label: t.gallery.restore }];
+	return [
+		...(view === "candidates" ? [{ included: true, label: t.gallery.accept }] : []),
+		{ included: false, label: view === "candidates" ? t.gallery.reject : t.gallery.exclude },
+	];
+}
 export function useAssetMenu() {
 	const qc = useQueryClient();
 	const navigate = useNavigate();
@@ -277,10 +287,19 @@ export function useAssetMenu() {
 
 	/** group：连拍 / 相似照片封面代表的整组，没有选中别的照片时，操作作用于整组。stackId：相似照片组（多了“不折叠这组”）。
 	 * kind / duration：这个条目本身的类型和时长（转 Live Photo 只在单个视频、30 秒以内时提供）。 */
-	return (id: string, favorite: boolean, onOpen: (id: string) => void, group?: string[], stackId?: string, kind?: 0 | 1 | 2, duration?: number | null): MenuItem[] => {
+	return (
+		id: string,
+		favorite: boolean,
+		onOpen: (id: string) => void,
+		group?: string[],
+		stackId?: string,
+		kind?: 0 | 1 | 2,
+		duration?: number | null,
+	): MenuItem[] => {
 		const multi = selected.has(id) && selected.size > (group?.length ?? 1);
 		const ids = multi ? [...selected] : (group ?? [id]);
-		const canLive = !multi && !group && kind === KIND_VIDEO && duration !== null && duration !== undefined && duration > 0 && duration <= MAX_LIVE_DURATION_MS;
+		const canLive =
+			!multi && !group && kind === KIND_VIDEO && duration !== null && duration !== undefined && duration > 0 && duration <= MAX_LIVE_DURATION_MS;
 		const head: MenuItem[] = multi
 			? [{ heading: t.actions.selected(ids.length) }]
 			: [
@@ -289,6 +308,15 @@ export function useAssetMenu() {
 				];
 		if (group && !multi) head.splice(0, 0, { heading: stackId ? t.stacks.group(group.length) : t.actions.burst(group.length) });
 
+		if (context.kind === "library" && context.portrait) {
+			for (const d of decisions(context.view))
+				head.push({
+					label: d.label,
+					icon: d.included ? <IconCheck size={18} /> : <IconClose size={18} />,
+					onSelect: () => void run(() => editPortrait(qc, { portrait: context.portrait, assets: ids, included: d.included })),
+				});
+		}
+		if (context.kind !== "trash") head.push({ label: t.gallery.addPhotos, icon: <IconPeople size={18} />, onSelect: () => pick("portrait", ids) });
 		if (context.kind === "smartSet")
 			return [...head, "sep", ...smartSetItems(context, (label) => run(() => setSmartSetExamples(qc, context.setId, ids, label), sampleDone(label)))];
 
@@ -309,7 +337,15 @@ export function useAssetMenu() {
 							true,
 						),
 				});
-			return [...items, ...personItems(context, () => void run(() => removeFromPerson(qc, personId, ids)), () => pick("person", ids), () => pick("folder", ids))];
+			return [
+				...items,
+				...personItems(
+					context,
+					() => void run(() => removeFromPerson(qc, personId, ids)),
+					() => pick("person", ids),
+					() => pick("folder", ids),
+				),
+			];
 		}
 
 		if (context.kind === "compress") {
@@ -351,13 +387,11 @@ export function useAssetMenu() {
 				icon: <IconHeart size={18} filled={unfavorite} />,
 				onSelect: () => void run(() => batch(qc, ids, { action: "favorite", value: !unfavorite }), undefined, !multi),
 			},
-			...archiveModes(context).map(
-				(value): MenuItem => ({
-					label: value ? t.actions.archive : t.actions.unarchive,
-					icon: <IconArchive size={18} />,
-					onSelect: () => void run(() => batch(qc, ids, { action: "archive", value }), value ? t.actions.archived : t.actions.unarchived),
-				}),
-			),
+			...archiveModes(context).map((value): MenuItem => ({
+				label: value ? t.actions.archive : t.actions.unarchive,
+				icon: <IconArchive size={18} />,
+				onSelect: () => void run(() => batch(qc, ids, { action: "archive", value }), value ? t.actions.archived : t.actions.unarchived),
+			})),
 			{ label: t.actions.addToAlbumMenu, icon: <IconAlbum size={18} />, onSelect: () => pick("album", ids) },
 			{ label: t.actions.moveToFolderMenu, icon: <IconFolderMove size={18} />, onSelect: () => pick("folder", ids) },
 			{ label: t.actions.addToTopicMenu, icon: <IconSimilar size={18} />, onSelect: () => pick("smartSet", ids) },
@@ -366,7 +400,13 @@ export function useAssetMenu() {
 				? [{ label: t.compress.actionMenu, icon: <IconCompress size={18} />, onSelect: () => pick("compress", ids) }]
 				: []),
 			...(canLive
-				? [{ label: t.actions.toLivePhoto, icon: <IconLive size={18} />, onSelect: () => void navigate({ to: "/live/$assetId", params: { assetId: id } }) }]
+				? [
+						{
+							label: t.actions.toLivePhoto,
+							icon: <IconLive size={18} />,
+							onSelect: () => void navigate({ to: "/live/$assetId", params: { assetId: id } }),
+						},
+					]
 				: []),
 			composeItem(ids, pick, true),
 			{ label: multi ? t.actions.download : t.actions.downloadOriginal, icon: <IconDownload size={18} />, onSelect: () => download(ids) },
@@ -397,7 +437,11 @@ export function useAssetMenu() {
 		}
 		if (context.kind === "topicResults") {
 			const { setId } = context;
-			items.push({ label: t.actions.notInTopic, icon: <IconClose size={18} />, onSelect: () => void run(() => setSmartSetExamples(qc, setId, ids, -1), t.actions.markedNegative) });
+			items.push({
+				label: t.actions.notInTopic,
+				icon: <IconClose size={18} />,
+				onSelect: () => void run(() => setSmartSetExamples(qc, setId, ids, -1), t.actions.markedNegative),
+			});
 		}
 		items.push("sep", {
 			label: t.actions.delete,
@@ -432,6 +476,7 @@ export function SelectionBar() {
 	// 归档页里“取消归档”是主要操作，直接放在栏上
 	const archiveInBar = context.kind === "archive";
 	const more: MenuItem[] = [
+		{ label: t.gallery.addPhotos, icon: <IconPeople size={18} />, onSelect: () => pick("portrait", ids) },
 		...(archiveInBar ? [] : archive.map((a) => ({ label: a.label, icon: <IconArchive size={18} />, onSelect: a.onSelect }))),
 		{ label: t.actions.moveToFolderMenu, icon: <IconFolderMove size={18} />, onSelect: () => pick("folder", ids) },
 		{ label: t.actions.addToTopicMenu, icon: <IconSimilar size={18} />, onSelect: () => pick("smartSet", ids) },
@@ -443,9 +488,17 @@ export function SelectionBar() {
 		{ label: t.actions.download, icon: <IconDownload size={18} />, onSelect: () => download(ids) },
 	];
 	if (context.kind === "album")
-		more.push("sep", { label: t.actions.removeFromAlbum, icon: <IconClose size={18} />, onSelect: () => void run(() => removeFromAlbum(qc, context.albumId, ids)) });
+		more.push("sep", {
+			label: t.actions.removeFromAlbum,
+			icon: <IconClose size={18} />,
+			onSelect: () => void run(() => removeFromAlbum(qc, context.albumId, ids)),
+		});
 	if (context.kind === "topicResults")
-		more.push("sep", { label: t.actions.notInTopic, icon: <IconClose size={18} />, onSelect: () => void run(() => setSmartSetExamples(qc, context.setId, ids, -1), t.actions.markedNegative) });
+		more.push("sep", {
+			label: t.actions.notInTopic,
+			icon: <IconClose size={18} />,
+			onSelect: () => void run(() => setSmartSetExamples(qc, context.setId, ids, -1), t.actions.markedNegative),
+		});
 	return (
 		<div
 			role="toolbar"
@@ -458,6 +511,18 @@ export function SelectionBar() {
 			<span className="mr-auto whitespace-nowrap pl-1 pr-3 text-sm font-semibold sm:text-base">
 				{selected.size >= MAX_SELECTION ? t.actions.selectedAtLimit(selected.size) : t.actions.selected(selected.size)}
 			</span>
+			{context.kind === "library" &&
+				context.portrait &&
+				decisions(context.view).map((d) => (
+					<button
+						key={d.label}
+						className={btn}
+						disabled={busy}
+						onClick={() => void run(() => editPortrait(qc, { portrait: context.portrait, assets: ids, included: d.included }))}
+					>
+						{d.label}
+					</button>
+				))}
 			{context.kind === "person" ? (
 				personItems(
 					context,
@@ -536,13 +601,7 @@ export function SelectionBar() {
 						<IconTrash />
 						<span className={label}>{t.actions.delete}</span>
 					</button>
-					<button
-						className={btn}
-						disabled={busy}
-						aria-haspopup="menu"
-						aria-label={t.actions.more}
-						onClick={(e) => openMenuAt(e.currentTarget, more)}
-					>
+					<button className={btn} disabled={busy} aria-haspopup="menu" aria-label={t.actions.more} onClick={(e) => openMenuAt(e.currentTarget, more)}>
 						<IconMore />
 						<span className={label}>{t.actions.moreShort}</span>
 					</button>

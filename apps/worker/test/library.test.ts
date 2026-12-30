@@ -12,9 +12,7 @@ async function seed(n: number, extra: { folder?: string | null; deleted?: number
 	)
 		.bind(id(n), 1714500000000 + n, extra.folder ?? null, extra.deleted ?? null)
 		.run();
-	await env.DB.prepare(
-		"INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, created_at) VALUES (?, ?, 'original', ?, 'image/jpeg', 3, 0)",
-	)
+	await env.DB.prepare("INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, created_at) VALUES (?, ?, 'original', ?, 'image/jpeg', 3, 0)")
 		.bind(`F${n}`, id(n), `o/${id(n)}/F${n}`)
 		.run();
 	await env.PHOTOS.put(`o/${id(n)}/F${n}`, "abc");
@@ -23,9 +21,7 @@ async function seed(n: number, extra: { folder?: string | null; deleted?: number
 async function call<T = any>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> {
 	const res = await SELF.fetch(`http://example.com/api${path}`, {
 		method,
-		headers: await authHeaders(
-			method === "GET" ? {} : { Origin: "http://example.com", "X-Requested-With": "nana", "Content-Type": "application/json" },
-		),
+		headers: await authHeaders(method === "GET" ? {} : { Origin: "http://example.com", "X-Requested-With": "nana", "Content-Type": "application/json" }),
 		body: body ? JSON.stringify(body) : undefined,
 	});
 	return { status: res.status, json: (await res.json()) as T };
@@ -34,15 +30,15 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 beforeEach(async () => {
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM album_assets"),
+		env.DB.prepare("DELETE FROM portraits"),
+		env.DB.prepare("DELETE FROM gallery_visits"),
 		env.DB.prepare("DELETE FROM albums"),
 		env.DB.prepare("DELETE FROM asset_files"),
 		env.DB.prepare("DELETE FROM assets"),
 	]);
 	// 文件夹的父子引用是 RESTRICT，从叶子开始逐层删除
 	for (let i = 0; i < 50; i++) {
-		const res = await env.DB.prepare(
-			"DELETE FROM folders WHERE id NOT IN (SELECT parent_id FROM folders WHERE parent_id IS NOT NULL)",
-		).run();
+		const res = await env.DB.prepare("DELETE FROM folders WHERE id NOT IN (SELECT parent_id FROM folders WHERE parent_id IS NOT NULL)").run();
 		if (!res.meta.changes) break;
 	}
 });
@@ -139,8 +135,7 @@ describe("folders", () => {
 		for (let n = 1; n <= 4; n++) await seed(n, { folder: a1.json.id });
 		await seed(5, { folder: b.json.id });
 		const auto = [4, 3, 2, 1].map((n) => `${id(n)}:0`);
-		const card = async (name: string) =>
-			(await call("GET", "/folders/root")).json.children.find((f: { name: string }) => f.name === name);
+		const card = async (name: string) => (await call("GET", "/folders/root")).json.children.find((f: { name: string }) => f.name === name);
 
 		// 子文件夹里的、别的文件夹里的照片都可以
 		expect((await call("PATCH", `/folders/${a.json.id}`, { coverAssetId: id(2) })).status).toBe(200);
@@ -195,9 +190,7 @@ describe("folders", () => {
 		const a = await call("POST", "/folders", { name: "A" });
 		const now = Date.now();
 		const insert = (n: number, status: string, updatedAt: number) =>
-			env.DB.prepare(
-				`INSERT INTO assets (id, kind, status, folder_id, created_at, updated_at) VALUES (?, 'photo', ?, ?, ?, ?)`,
-			)
+			env.DB.prepare(`INSERT INTO assets (id, kind, status, folder_id, created_at, updated_at) VALUES (?, 'photo', ?, ?, ?, ?)`)
 				.bind(id(n), status, a.json.id, updatedAt, updatedAt)
 				.run();
 		await insert(1, "failed", now);
@@ -244,11 +237,19 @@ describe("folders", () => {
 
 	it("splits folder downloads and rejects stale plans", async () => {
 		const folderId = (await call("POST", "/folders", { name: "Parts" })).json.id;
-		await env.DB.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 501)
+		await env.DB.prepare(
+			`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 501)
 			INSERT INTO assets(id, kind, status, folder_id, created_at, updated_at)
-			SELECT printf('%026d',i), 'photo', 'ready', ?, 0, 0 FROM n`).bind(folderId).run();
-		await env.DB.prepare(`INSERT INTO asset_files(id,asset_id,role,r2_key,mime,size,created_at,crc32)
-			SELECT id,id,'original','o/' || id,'image/jpeg',3,0,1 FROM assets WHERE folder_id = ?`).bind(folderId).run();
+			SELECT printf('%026d',i), 'photo', 'ready', ?, 0, 0 FROM n`,
+		)
+			.bind(folderId)
+			.run();
+		await env.DB.prepare(
+			`INSERT INTO asset_files(id,asset_id,role,r2_key,mime,size,created_at,crc32)
+			SELECT id,id,'original','o/' || id,'image/jpeg',3,0,1 FROM assets WHERE folder_id = ?`,
+		)
+			.bind(folderId)
+			.run();
 		const plan = (await call("POST", "/downloads", { folderId, plan: true })).json;
 		expect(plan).toMatchObject({ parts: 2, files: 501, bytes: 1503, skipped: 0 });
 		const request = { folderId, version: plan.version, part: 2 };
@@ -267,9 +268,7 @@ describe("folders", () => {
 		await seed(5, { folder: folder.json.id }); // 还没有 CRC32，跳过
 		await seed(6, { folder: folder.json.id });
 		await env.DB.prepare("UPDATE assets SET archived = 1 WHERE id = ?").bind(id(4)).run();
-		await env.DB.prepare("UPDATE asset_files SET crc32 = 891568578, original_name = 'same.jpg' WHERE asset_id IN (?, ?)")
-			.bind(id(1), id(6))
-			.run();
+		await env.DB.prepare("UPDATE asset_files SET crc32 = 891568578, original_name = 'same.jpg' WHERE asset_id IN (?, ?)").bind(id(1), id(6)).run();
 
 		const r = await call<{ url: string; files: number; bytes: number; skipped: number }>("POST", "/downloads", { folderId: folder.json.id });
 		expect(r).toMatchObject({ status: 200, json: { files: 2, bytes: 6, skipped: 1 } });
@@ -409,12 +408,18 @@ describe("favorites, trash and batch", () => {
 	it("does not overwrite a human edit or its search row during caption generation", async () => {
 		await seed(1);
 		await env.DB.prepare("INSERT INTO asset_search_ids (asset_id) VALUES (?)").bind(id(1)).run();
-		await env.DB.prepare("INSERT INTO asset_search(rowid,names,description) SELECT id, 'a', '' FROM asset_search_ids WHERE asset_id = ?").bind(id(1)).run();
+		await env.DB.prepare("INSERT INTO asset_search(rowid,names,description) SELECT id, 'a', '' FROM asset_search_ids WHERE asset_id = ?")
+			.bind(id(1))
+			.run();
 		const path = "/assets/" + id(1);
 		expect((await call("PATCH", path, { description: "manual", expectedDescription: null })).status).toBe(200);
 		expect((await call("PATCH", path, { description: "automatic", expectedDescription: null })).status).toBe(409);
 		expect(await env.DB.prepare("SELECT description FROM assets WHERE id = ?").bind(id(1)).first("description")).toBe("manual");
-		expect(await env.DB.prepare("SELECT description FROM asset_search WHERE rowid = (SELECT id FROM asset_search_ids WHERE asset_id = ?)").bind(id(1)).first("description")).toBe("manual");
+		expect(
+			await env.DB.prepare("SELECT description FROM asset_search WHERE rowid = (SELECT id FROM asset_search_ids WHERE asset_id = ?)")
+				.bind(id(1))
+				.first("description"),
+		).toBe("manual");
 	});
 
 	it("empties the trash", async () => {
@@ -423,7 +428,13 @@ describe("favorites, trash and batch", () => {
 		await seed(3);
 		// 非阻塞：只记下 cutoff 并投递队列，不立即删除（真正的删除由 drainTrashPurge 模拟队列消费者）
 		expect((await call("POST", "/trash/empty")).json).toEqual({ active: true, remaining: 2 });
-		expect((await call("GET", "/trash/status")).json).toMatchObject({ active: true, remaining: 2, failures: 0, run: expect.any(Number), retryAt: expect.any(Number) });
+		expect((await call("GET", "/trash/status")).json).toMatchObject({
+			active: true,
+			remaining: 2,
+			failures: 0,
+			run: expect.any(Number),
+			retryAt: expect.any(Number),
+		});
 		const list = await call("GET", "/trash/assets");
 		expect(list.json.items).toHaveLength(2);
 		expect(list.json.purging).toEqual([true, true]);
@@ -453,7 +464,9 @@ describe("favorites, trash and batch", () => {
 		expect((await call("POST", "/uploads", live)).status).toBe(409);
 
 		// 中断了：删掉旧条目和它已经传完的文件，正常创建新条目
-		await env.DB.prepare("UPDATE assets SET updated_at = ? WHERE id = ?").bind(Date.now() - 2 * 3600_000, id(1)).run();
+		await env.DB.prepare("UPDATE assets SET updated_at = ? WHERE id = ?")
+			.bind(Date.now() - 2 * 3600_000, id(1))
+			.run();
 		const res = await call("POST", "/uploads", live);
 		expect(res.status).toBe(201);
 		expect(await env.DB.prepare("SELECT 1 FROM assets WHERE id = ?").bind(id(1)).first()).toBeNull();
@@ -499,9 +512,7 @@ describe("favorites, trash and batch", () => {
 		expect(p1.json.items).toHaveLength(500);
 		expect(p1.json.next).toBe(500);
 		// 不止一页时，第一页带上整个列表的每月张数（拖动条用）；没有拍摄日期的排在最后
-		await env.DB.prepare(
-			`INSERT INTO assets (id, kind, status, width, height, created_at, updated_at) VALUES (?, 'photo', 'ready', 4, 3, 0, 0)`,
-		)
+		await env.DB.prepare(`INSERT INTO assets (id, kind, status, width, height, created_at, updated_at) VALUES (?, 'photo', 'ready', 4, 3, 0, 0)`)
 			.bind(id(9999))
 			.run();
 		await env.DB.prepare("UPDATE assets SET local_day = '2023-01-02' WHERE id = ?").bind(id(1)).run();
@@ -581,4 +592,39 @@ it("paginates a stable gallery shuffle without repeats or gaps", async () => {
 	expect(ids.length).toBe(231);
 	expect(new Set(ids).size).toBe(231);
 	expect((await call("GET", "/gallery/suggestions")).json).toEqual([]);
+});
+
+it("keeps unverified faces out of portraits and preserves manual decisions through recognition changes", async () => {
+	const folder = (await call("POST", "/folders", { name: "2026" })).json.id;
+	await seed(1, { folder });
+	await seed(2);
+	await seed(3);
+	const person = id(88);
+	await env.DB.prepare("INSERT INTO people(id,name,created_at,updated_at) VALUES (?,'Nana',0,0)").bind(person).run();
+	for (const i of [1, 2, 3])
+		await env.DB.prepare(
+			`INSERT INTO faces(id,asset_id,idx,x,y,w,h,px,score,sharpness,embedding,person_id,created_at) VALUES (?,?,0,0,0,1,1,99,1,1,zeroblob(512),?,0)`,
+		)
+			.bind(id(i + 100), id(i), person)
+			.run();
+	const post = (body: object) => call("POST", "/gallery/portraits", body);
+	const portrait = (await post({ folder, person })).json.id;
+	const members = async (filter = "all") =>
+		(await call("GET", "/gallery/portraits/" + portrait + "/assets?filter=" + filter)).json.items.map((it: string[]) => it[0]);
+	expect((await call("GET", "/gallery/portraits")).json).toMatchObject([{ id: portrait, sources: [person], name: "Nana" }]);
+	expect((await call("GET", "/gallery/suggestions")).json).toMatchObject([{ linked: portrait }]);
+	expect(await members()).toEqual([id(1)]);
+	expect(await members("candidates")).toEqual([id(3), id(2)]);
+	await post({ portrait, assets: [id(1), id(3)], included: false });
+	await post({ portrait, assets: [id(2)] });
+	expect(await members("candidates")).toEqual([]);
+	expect(await members("removed")).toEqual([id(3), id(1)]);
+	expect(await members()).toEqual([id(2)]);
+	await env.DB.prepare("DELETE FROM people WHERE id=?").bind(person).run();
+	expect(await members()).toEqual([id(2)]);
+	await post({ portrait, assets: [id(1)] });
+	expect(await members()).toEqual([id(2), id(1)]);
+	await post({ portrait, folder, remove: true });
+	expect(await members()).toEqual([id(2), id(1)]);
+	expect(await env.DB.prepare("SELECT COUNT(*) FROM assets WHERE deleted_at IS NULL").first("COUNT(*)")).toBe(3);
 });

@@ -13,14 +13,14 @@ const tree = `WITH RECURSIVE tree(id,expand) AS (
  UNION SELECT f.id,1 FROM folders f JOIN tree t ON f.parent_id=t.id WHERE t.expand=1
 )`;
 
-// Only fetch a small set of named faces for a fresh gallery, without counting the entire face index.
+// Named recognition groups are available only in the explicit picker.
 gallery.get("/suggestions", async (c) =>
 	c.json(
 		(
 			await c.env.DB.prepare(
 				`WITH candidates AS MATERIALIZED (
- SELECT id,name,cover_face_id FROM people WHERE hidden=0 AND name IS NOT NULL ORDER BY favorite DESC,updated_at DESC LIMIT 16)
- SELECT p.id,p.name,coalesce(
+ SELECT id,name,cover_face_id FROM people WHERE hidden=0 AND name IS NOT NULL ORDER BY favorite DESC,updated_at DESC)
+ SELECT p.id,p.name,(SELECT portrait_id FROM portrait_sources WHERE person_id=p.id) linked,coalesce(
  (SELECT a.id||':'||a.derived_rev FROM faces f JOIN assets a ON a.id=f.asset_id WHERE f.id=p.cover_face_id AND f.person_id=p.id AND ${visible}),
  (SELECT a.id||':'||a.derived_rev FROM faces f INDEXED BY faces_person_cover CROSS JOIN assets a ON a.id=f.asset_id WHERE f.person_id=p.id AND ${visible} LIMIT 1)
  ) cover FROM candidates p`,
@@ -35,49 +35,104 @@ gallery.get("/portraits", async (c) => {
  SELECT folder_id,folder_id FROM portrait_folders WHERE recursive=1
  UNION SELECT b.root,child.id FROM branch b JOIN folders child ON child.parent_id=b.id
  )
- SELECT p.id,p.name,f.id AS folder,f.name AS label,x.recursive,
- (SELECT a.id||':'||a.derived_rev FROM assets a WHERE a.id=f.cover_asset_id AND ${visible}) AS cover,
- coalesce((SELECT a.id||':'||a.derived_rev FROM assets a INDEXED BY assets_folder_visible WHERE a.folder_id=f.id AND ${visible} ORDER BY a.taken_at DESC,a.id DESC LIMIT 1),
- (SELECT a.id||':'||a.derived_rev FROM branch b CROSS JOIN assets a INDEXED BY assets_folder_visible ON a.folder_id=b.id WHERE x.recursive=1 AND b.root=f.id AND ${visible} LIMIT 1)) AS sample
- FROM portraits p LEFT JOIN portrait_folders x ON x.portrait_id=p.id LEFT JOIN folders f ON f.id=x.folder_id ORDER BY p.name,f.name`,
+ SELECT p.id,p.name,
+ (SELECT json_group_array(s.person_id) FROM portrait_sources s WHERE s.portrait_id=p.id) sources,
+ (SELECT a.id||':'||a.derived_rev FROM portrait_members m CROSS JOIN assets a ON a.id=m.asset_id WHERE m.portrait_id=p.id AND m.included=1 AND ${visible} LIMIT 1) AS manual,
+ f.id AS folder,f.name AS label,x.recursive,
+ (SELECT a.id||':'||a.derived_rev FROM assets a WHERE a.id=f.cover_asset_id AND ${visible} AND NOT EXISTS(SELECT 1 FROM portrait_members WHERE portrait_id=p.id AND asset_id=a.id AND included=0)) AS cover,
+ coalesce((SELECT a.id||':'||a.derived_rev FROM assets a INDEXED BY assets_folder_visible WHERE a.folder_id=f.id AND ${visible} AND NOT EXISTS(SELECT 1 FROM portrait_members WHERE portrait_id=p.id AND asset_id=a.id AND included=0) ORDER BY a.taken_at DESC,a.id DESC LIMIT 1),
+ (SELECT a.id||':'||a.derived_rev FROM branch b CROSS JOIN assets a INDEXED BY assets_folder_visible ON a.folder_id=b.id WHERE x.recursive=1 AND b.root=f.id AND ${visible} AND NOT EXISTS(SELECT 1 FROM portrait_members WHERE portrait_id=p.id AND asset_id=a.id AND included=0) LIMIT 1)) AS sample
+ FROM portraits p LEFT JOIN portrait_folders x ON x.portrait_id=p.id LEFT JOIN folders f ON f.id=x.folder_id
+ WHERE f.id IS NOT NULL OR EXISTS(SELECT 1 FROM portrait_sources WHERE portrait_id=p.id) OR EXISTS(SELECT 1 FROM portrait_members WHERE portrait_id=p.id)
+ ORDER BY p.name,f.name`,
 	).all();
-	return c.json(rows.results);
+	return c.json(rows.results.map((row) => ({ ...row, sources: JSON.parse(String(row.sources)) })));
 });
 
+// Explicit decisions belong to the photo, independent of face detection and folder moves.
 gallery.post("/portraits", async (c) => {
 	const parsed = z
-		.object({ portrait: id.optional(), name: name.optional(), folder: id, recursive: z.boolean(), remove: z.boolean().optional() })
+		.object({
+			portrait: id.optional(),
+			name: name.optional(),
+			person: id.optional(),
+			folder: id.optional(),
+			recursive: z.boolean().default(true),
+			remove: z.boolean().optional(),
+			assets: z.array(id).min(1).max(1000).optional(),
+			included: z.boolean().default(true),
+		})
 		.safeParse(await c.req.json());
 	if (!parsed.success) return c.json({ error: "invalid request" }, 400);
 	const b = parsed.data,
-		db = c.env.DB,
-		key = b.portrait ?? ulid();
-	if (!b.portrait && (!b.name || b.remove)) return c.json({ error: "invalid request" }, 400);
+		db = c.env.DB;
+	if ((!b.folder && !b.assets && !b.person) || (!b.portrait && !b.name && !b.person) || (b.remove && (!b.portrait || b.assets)))
+		return c.json({ error: "invalid request" }, 400);
+	const source = b.person
+		? await db
+				.prepare("SELECT p.name,s.portrait_id FROM people p LEFT JOIN portrait_sources s ON s.person_id=p.id WHERE p.id=? AND p.hidden=0")
+				.bind(b.person)
+				.first<{ name: string | null; portrait_id: string | null }>()
+		: null;
+	if (b.person && !source && !b.remove) return c.json({ error: "not found" }, 404);
+	if (!b.remove && source?.portrait_id && b.portrait && source.portrait_id !== b.portrait) return c.json({ error: "already linked" }, 409);
+	const existing = b.portrait ?? source?.portrait_id;
+	const key = existing ?? ulid();
 	const stmts = [];
-	if (!b.portrait) stmts.push(db.prepare("INSERT INTO portraits VALUES (?,?)").bind(key, b.name));
-	stmts.push(
-		b.remove
-			? db.prepare("DELETE FROM portrait_folders WHERE portrait_id=? AND folder_id=?").bind(key, b.folder)
-			: db.prepare("INSERT OR REPLACE INTO portrait_folders VALUES (?,?,?)").bind(key, b.folder, +b.recursive),
-	);
+	if (existing && !(await db.prepare("SELECT 1 FROM portraits WHERE id=?").bind(existing).first())) return c.json({ error: "not found" }, 404);
+	if (!existing) {
+		const label = b.name ?? source?.name;
+		if (!label || !b.included) return c.json({ error: "invalid request" }, 400);
+		stmts.push(db.prepare("INSERT INTO portraits (id,name) VALUES (?,?)").bind(key, label));
+	}
+	if (b.person && (b.remove || !source?.portrait_id))
+		stmts.push(
+			b.remove
+				? db.prepare("DELETE FROM portrait_sources WHERE portrait_id=? AND person_id=?").bind(key, b.person)
+				: db.prepare("INSERT INTO portrait_sources VALUES (?,?)").bind(b.person, key),
+		);
+	if (b.folder)
+		stmts.push(
+			b.remove
+				? db.prepare("DELETE FROM portrait_folders WHERE portrait_id=? AND folder_id=?").bind(key, b.folder)
+				: db.prepare("INSERT OR REPLACE INTO portrait_folders VALUES (?,?,?)").bind(key, b.folder, +b.recursive),
+		);
+	if (b.assets)
+		stmts.push(
+			db
+				.prepare("INSERT OR REPLACE INTO portrait_members SELECT ?,a.id,? FROM json_each(?) j CROSS JOIN assets a ON a.id=j.value WHERE " + visible)
+				.bind(key, +b.included, JSON.stringify(b.assets)),
+		);
 	if (b.remove)
-		stmts.push(db.prepare("DELETE FROM portraits WHERE id=? AND NOT EXISTS (SELECT 1 FROM portrait_folders WHERE portrait_id=?)").bind(key, key));
+		stmts.push(
+			db
+				.prepare(
+					`DELETE FROM portraits WHERE id=? AND NOT EXISTS (SELECT 1 FROM portrait_folders WHERE portrait_id=portraits.id)
+ AND NOT EXISTS (SELECT 1 FROM portrait_sources WHERE portrait_id=portraits.id) AND NOT EXISTS (SELECT 1 FROM portrait_members WHERE portrait_id=portraits.id)`,
+				)
+				.bind(key),
+		);
 	await db.batch(stmts);
 	return c.json({ id: key });
 });
 
 gallery.get("/portraits/:id/assets", async (c) => {
-	const filter = c.req.query("filter");
+	const filter = c.req.query("filter"),
+		key = c.req.param("id");
 	const extra = filter === "videos" ? " AND a.kind='video'" : filter === "liked" ? " AND a.favorite=1" : "";
-	return c.json(
-		await page(
-			c.env,
-			`${tree} SELECT ${ITEM_COLUMNS} FROM assets a INDEXED BY assets_folder_visible
- WHERE a.folder_id IN (SELECT id FROM tree) AND ${visible}${extra} ORDER BY a.taken_at DESC,a.id DESC`,
-			[c.req.param("id")],
-			offsetOf(c.req.query("offset")),
-		),
-	);
+	const candidates = filter === "candidates";
+	const ids = candidates
+		? `SELECT f.asset_id AS asset_id FROM portrait_sources s CROSS JOIN people p ON p.id=s.person_id CROSS JOIN faces f ON f.person_id=p.id
+ WHERE s.portrait_id=? AND p.hidden=0 EXCEPT SELECT asset_id FROM portrait_members WHERE portrait_id=?`
+		: filter === "removed"
+			? "SELECT asset_id FROM portrait_members WHERE portrait_id=? AND included=0"
+			: `SELECT a.id AS asset_id FROM assets a INDEXED BY assets_folder_visible WHERE a.folder_id IN (SELECT id FROM tree) AND ${visible}
+ UNION SELECT asset_id FROM portrait_members WHERE portrait_id=? AND included=1
+ EXCEPT SELECT asset_id FROM portrait_members WHERE portrait_id=? AND included=0`;
+	const sql = `${tree} SELECT ${ITEM_COLUMNS} FROM (${ids}) members CROSS JOIN assets a ON a.id=members.asset_id WHERE ${visible}${extra}
+ ${candidates ? "AND (a.folder_id IS NULL OR a.folder_id NOT IN (SELECT id FROM tree))" : ""}
+ ORDER BY a.taken_at DESC,a.id DESC`;
+	return c.json(await page(c.env, sql, filter === "removed" ? [key, key] : [key, key, key], offsetOf(c.req.query("offset"))));
 });
 
 gallery.get("/visits", async (c) =>
@@ -86,9 +141,12 @@ gallery.get("/visits", async (c) =>
 			await c.env.DB.prepare(
 				`SELECT v.path,v.label,v.pinned,v.position,v.visited,v.visits,a.id AS asset,a.derived_rev AS rev
  FROM gallery_visits v LEFT JOIN assets a ON a.id=v.asset_id AND ${visible}
+ AND NOT EXISTS(SELECT 1 FROM portrait_members WHERE v.path LIKE '/portraits/%' AND portrait_id=substr(v.path,12) AND asset_id=v.asset_id AND included=0)
  WHERE CASE
  WHEN v.path LIKE '/people/%' THEN EXISTS(SELECT 1 FROM people WHERE id=substr(v.path,9) AND hidden=0)
- WHEN v.path LIKE '/portraits/%' THEN EXISTS(SELECT 1 FROM portraits WHERE id=substr(v.path,12))
+ WHEN v.path LIKE '/portraits/%' THEN EXISTS(SELECT 1 FROM portraits p WHERE p.id=substr(v.path,12)
+ AND (EXISTS(SELECT 1 FROM portrait_folders WHERE portrait_id=p.id) OR EXISTS(SELECT 1 FROM portrait_sources WHERE portrait_id=p.id) OR EXISTS(SELECT 1 FROM portrait_members WHERE portrait_id=p.id))
+)
  WHEN v.path LIKE '/folders/%' THEN EXISTS(SELECT 1 FROM folders WHERE id=substr(v.path,10))
  WHEN v.path LIKE '/albums/%' THEN EXISTS(SELECT 1 FROM albums WHERE id=substr(v.path,9))
  ELSE 1 END

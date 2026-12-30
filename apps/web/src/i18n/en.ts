@@ -13,6 +13,22 @@ const dayYearFormat = new Intl.DateTimeFormat("en", { timeZone: "UTC", weekday: 
 
 export const en: Messages = {
 	gallery: {
+		linked: "Linked",
+		connectFace: "Link face group",
+		addPhotos: "Add to person…",
+		findPerson: "Search names or aliases",
+		recognition: "Face groups",
+		reviewHint: "Select photos and confirm to include them. Linked folder photos are already included.",
+		noCandidates: "No photos or groups to review.",
+		unlinkHint: "This stops including the folder. Files and individually confirmed photos are preserved.",
+		candidates: "Review",
+		removed: "Excluded",
+		restore: "Restore",
+		accept: "Include",
+		reject: "Reject",
+		exclude: "Exclude from person",
+		noPhotos: "No photos here yet.",
+
 		curtain: "Cover photos when opening or returning to this tab",
 		reveal: "Show collection",
 		home: "Home",

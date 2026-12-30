@@ -7,6 +7,22 @@ import { fmtNumber } from "./format";
  */
 export const zhCN = {
 	gallery: {
+		linked: "已关联",
+		connectFace: "关联识别分组",
+		addPhotos: "加入人物…",
+		findPerson: "搜索姓名或代称",
+		recognition: "人脸识别",
+		reviewHint: "识别结果只作为候选。选中照片后点「确认收录」才会加入人物，已在关联文件夹里的照片不会重复出现。",
+		noCandidates: "没有待确认的照片或分组。",
+		unlinkHint: "解除后不再自动收录这个文件夹。原文件和手动确认的照片都会保留。",
+		candidates: "待确认",
+		removed: "已移出",
+		restore: "重新收录",
+		accept: "确认收录",
+		reject: "不是此人",
+		exclude: "移出人物",
+		noPhotos: "这里还没有照片。",
+
 		curtain: "打开页面或切回时遮住照片",
 		reveal: "显示收藏",
 		home: "首页",
