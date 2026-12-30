@@ -74,3 +74,11 @@ test("cancels a binary PUT while it is waiting for the upload slot", async (t) =
 	await first;
 	assert.equal(calls, 1);
 });
+
+test("concurrent token checks share one refresh", async () => {
+	const auth = new Auth("https://example.com");
+	let calls = 0;
+	auth.readToken = async () => { calls++; return null; };
+	await Promise.all(Array.from({ length: 16 }, () => auth.getToken()));
+	assert.equal(calls, 1);
+});

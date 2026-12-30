@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Readable } from "node:stream";
 import { compressTask, deriveTask, metaTask, saveInput, transcodeTask } from "../processor/lib.mjs";
 import { isHevcVideo } from "../../packages/shared/src/video.ts";
-import { ApiError } from "./client.mjs";
+import { ApiError, AuthError } from "./client.mjs";
 import { uploadResult } from "./result-upload.mjs";
 
 /**
@@ -130,6 +130,7 @@ export async function runJob(api, plan, progress = {}, local = null) {
 		return (await call(`${base}/complete`, { method: "POST", json: { t: plan.token, results } })).status;
 	} catch (e) {
 		if (e instanceof ClaimLost) return "lost";
+		if (e instanceof AuthError) throw e;
 		const error = String(e?.message ?? e).slice(0, 900);
 		await call(`${base}/fail`, { method: "POST", json: { t: plan.token, error } }).catch(() => {});
 		throw e;

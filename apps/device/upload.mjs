@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { groupFiles } from "../../packages/shared/src/group.ts";
-import { ApiError, AuthError } from "./client.mjs";
+import { ApiError, AuthError, NetworkError } from "./client.mjs";
 
 /**
  * 设备端上传：在本地界面里选文件，浏览器把文件一个个推给这里（只经过本机），这里分组、算 sha256、
@@ -68,6 +68,7 @@ export class Uploads {
 		this.stagedBytes = 0;
 		/** 上传完、等着本机处理的暂存文件：大小 → [{ path, name, file, expires }] */
 		this.ready = new Map();
+		this.byAsset = new Map();
 		/** 网页最近一次来要文件的时间：session → 时间 */
 		this.sessions = new Map();
 		/** 停下来的原因：guard tripped（服务端熔断）/ login（需要登录）；用户点“继续”后清除 */
@@ -123,7 +124,6 @@ export class Uploads {
 			});
 		}
 		this.sessions.set(session, this.now());
-		this.stopped = null;
 		// 网页据此丢掉不会被要的文件（不是照片 / 视频的），否则它一直以为还有文件没发完
 		return { first, groups: groups.length, skipped: skipped.map((f) => f.index) };
 	}
@@ -266,9 +266,9 @@ export class Uploads {
 		const primary = item.files[0].entry;
 		// 5 MiB × 10000 是 R2 单文件分块数上限；极大的视频仍用 20 MiB。
 		const partSize = item.files.every((f) => f.entry.size <= UPLOAD_PART_BYTES * R2_MAX_PARTS) ? UPLOAD_PART_BYTES : DEFAULT_UPLOAD_PART_BYTES;
-		let created;
+		let created = item.transfer?.created;
 		try {
-			created = await api.request("/uploads", {
+			created ??= await api.request("/uploads", {
 				method: "POST",
 				signal,
 				json: {
@@ -291,14 +291,17 @@ export class Uploads {
 			}
 			throw e;
 		}
-		const finished = new Set();
+		// Keep confirmed parts across interactive login, including completed Live Photo members.
+		const transfer = item.transfer ??= { created, finished: new Set(), parts: [] };
+		const { finished } = transfer;
 		try {
 			for (const u of created.uploads) {
+				if (finished.has(u.uploadId)) continue;
 				const entry = item.files.find((f) => f.role === u.role).entry;
-				const parts = [];
+				const parts = transfer.parts;
 				const file = await open(entry.path);
 				try {
-					for (let n = 1; n <= u.parts; n++) {
+					for (let n = parts.length + 1; n <= u.parts; n++) {
 						const offset = (n - 1) * created.partSize;
 						const buf = Buffer.alloc(Math.min(created.partSize, entry.size - offset));
 						await file.read(buf, 0, buf.length, offset);
@@ -317,15 +320,15 @@ export class Uploads {
 				}
 				await api.request(`/uploads/${encodeURIComponent(u.uploadId)}/complete`, { method: "POST", signal, json: { parts } });
 				finished.add(u.uploadId);
+				transfer.parts = [];
 			}
 		} catch (e) {
-			// 和浏览器一样：取消没传完的上传，条目里一个文件都没传完时服务端连条目一起删
-			for (const u of created.uploads) {
-				if (!finished.has(u.uploadId)) void api.request(`/uploads/${encodeURIComponent(u.uploadId)}`, { method: "DELETE" }).catch(() => {});
-			}
+			if (signal.aborted || !(e instanceof AuthError || e instanceof NetworkError)) this.#abortTransfer(item);
 			throw e;
 		}
+		delete item.transfer;
 		item.assetId = created.assetId;
+		this.byAsset.set(created.assetId, item);
 		if (this.isAttached()) {
 			// 留给本机处理：认领到这个任务时 runner 从这里拿，不下载
 			for (const f of item.files) this.#keep(f.entry);
@@ -335,18 +338,29 @@ export class Uploads {
 		item.updatedAt = this.now();
 	}
 
+	#abortTransfer(item) {
+		if (!item.transfer) return;
+		const { created, finished } = item.transfer;
+		delete item.transfer;
+		for (const u of created.uploads) {
+			if (!finished.has(u.uploadId)) void this.getApi()?.request(`/uploads/${encodeURIComponent(u.uploadId)}`, { method: "DELETE" }).catch(() => {});
+		}
+	}
+
 	async #uploadError(item, e) {
 		if (item.controller?.signal.aborted || e?.message === "cancelled") {
+			this.#abortTransfer(item);
 			this.#fail(item, "cancelled");
 			await this.#drop(item);
 			return;
 		}
-		if (e instanceof AuthError) this.stopped = "login";
+		if (e instanceof AuthError) this.stopped = e.message === "forbidden" ? "forbidden" : "login";
+		else if (e instanceof NetworkError && !this.stopped) this.stopped = "network";
 		else if (e instanceof ApiError && e.status === 503 && e.code === "guard tripped") this.stopped = "guard tripped";
 		if (this.stopped) {
 			// 停下来：这个条目退回等上传，恢复后重新来
 			item.status = "staged";
-			item.sent = 0;
+			if (!item.transfer) item.sent = 0;
 			item.updatedAt = this.now();
 			return;
 		}
@@ -435,6 +449,7 @@ export class Uploads {
 				continue;
 			}
 			if (item.status !== "waiting" && item.status !== "staged") continue;
+			this.#abortTransfer(item);
 			this.#fail(item, "cancelled");
 			await this.#drop(item);
 			for (const f of item.files) {
@@ -447,6 +462,17 @@ export class Uploads {
 	}
 
 	/** 继续（停下来之后）并重试失败的条目：已经收到的文件直接上传，没收到的要网页重新发（同一个网页还开着时）。 */
+	processed(assetId) {
+		const item = this.byAsset.get(assetId);
+		if (item) item.processed = true;
+	}
+
+	resumeLogin() {
+		if (this.stopped !== "login" && this.stopped !== "forbidden") return;
+		this.stopped = null;
+		this.#pump();
+	}
+
 	resume() {
 		this.stopped = null;
 		for (const item of this.items) {
@@ -463,9 +489,11 @@ export class Uploads {
 	/** 列表清空（没有进行中的条目时）。 */
 	clear() {
 		if (this.items.some((i) => ACTIVE.has(i.status))) return false;
+		this.byAsset.clear();
 		this.items = [];
 		this.files = [];
 		this.skipped = 0;
+		this.stopped = null;
 		return true;
 	}
 
@@ -476,9 +504,11 @@ export class Uploads {
 		let bytes = 0;
 		let sent = 0;
 		let orphaned = 0;
+		let processed = 0;
 		const now = this.now();
 		for (const item of this.items) {
 			counts[item.status]++;
+			if (item.processed) processed++;
 			if (item.error === "cancelled") continue;
 			bytes += item.bytes;
 			sent += item.status === "duplicate" || item.status === "done" ? item.bytes : item.sent;
@@ -498,6 +528,7 @@ export class Uploads {
 			stagedMax: STAGE_MAX_BYTES,
 			waitingForProcessing: this.#readyGroups(),
 			orphaned,
+			processed,
 			stopped: this.stopped,
 			recent,
 			failed,

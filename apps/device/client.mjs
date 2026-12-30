@@ -12,6 +12,7 @@ import { Readable } from "node:stream";
  */
 
 export class AuthError extends Error {}
+export class NetworkError extends Error {}
 export class ApiError extends Error {
 	constructor(status, code) {
 		super(`${status} ${code}`);
@@ -77,13 +78,25 @@ export class Auth {
 	}
 
 	/** 当前有效的令牌；没有登录或已过期返回 null。开发站点返回 ""（不需要令牌）。 */
-	async getToken() {
+	get expiresAt() {
+		return jwtExp(this.token) || null;
+	}
+
+	async getToken(force = false) {
 		if (isDev(this.site)) return "";
-		if (this.token && jwtExp(this.token) - 60_000 > Date.now()) return this.token;
-		this.token = null;
+		const remaining = this.expiresAt - Date.now();
+		if (!force && remaining > 0 && (remaining > 300_000 || this.checkAfter > Date.now())) return this.token;
+		// Only one CLI lookup per refresh window, even during parallel uploads.
+		this.refresh ??= this.readToken().finally(() => { this.refresh = null; });
+		return this.refresh;
+	}
+
+	async readToken() {
 		const { code, out } = await cloudflared(["access", "token", `-app=${this.site}`]).catch(() => ({ code: 1, out: "" }));
 		const token = out.trim().split(/\s+/).find((s) => /^[\w-]+\.[\w-]+\.[\w-]+$/.test(s));
+		this.checkAfter = Date.now() + 30_000;
 		if (code === 0 && token && jwtExp(token) > Date.now()) this.token = token;
+		if (this.expiresAt <= Date.now()) this.token = null;
 		return this.token;
 	}
 
@@ -91,7 +104,7 @@ export class Auth {
 	 * 开始登录：cloudflared 打印登录链接（容器里打不开浏览器），由界面显示给用户点开。
 	 * 返回链接；登录完成后 cloudflared 自己保存令牌（~/.cloudflared，compose 里是一个 volume）。最多等 5 分钟。
 	 */
-	async startLogin() {
+	async startLogin(onComplete) {
 		if (isDev(this.site)) return null;
 		if (this.login) return this.login.url;
 		let resolveUrl;
@@ -111,6 +124,7 @@ export class Auth {
 				resolveUrl(null);
 			});
 		this.login = { url: null, promise };
+		if (onComplete) void promise.then(onComplete);
 		const url = await Promise.race([urlReady, new Promise((r) => setTimeout(() => r(null), 15_000))]);
 		if (this.login) this.login.url = url;
 		return url;
@@ -205,7 +219,7 @@ export class Api {
 			try {
 				const url = `${this.site}/api${path}`;
 				if (method === "PUT" && body !== undefined) res = await bufferPut(url, h, payload, signal);
-				else res = stream && method === "GET" ? await streamGet(url, h) : await fetch(url, { method, headers: h, body: payload, redirect: "manual", signal });
+				else res = stream && method === "GET" ? await streamGet(url, h, signal) : await fetch(url, { method, headers: h, body: payload, redirect: "manual", signal });
 			} catch (e) {
 				if (signal?.aborted) throw new Error("cancelled", { cause: e });
 				if (attempt < RETRIES) {
@@ -215,19 +229,18 @@ export class Api {
 				// undici 的 message 只有 fetch failed，真正原因通常在 cause.code / cause.message。
 				const detail = [...new Set([e?.message, e?.cause?.code, e?.cause?.message].filter(Boolean))].join(": ");
 				console.warn(JSON.stringify({ event: "device_request_failed", method, path: path.split("?")[0], attempts: attempt + 1, error: detail }));
-				throw new Error(detail, { cause: e });
+				throw new NetworkError(detail, { cause: e });
 			}
 			const bookmark = res.headers.get("x-d1-bookmark");
 			if (bookmark) this.bookmark = bookmark;
 			// Access 拦下来时是跳转到登录页（或 401 / 403）
-			if (res.status >= 300 && res.status < 400) {
+			if ((res.status >= 300 && res.status < 400) || res.status === 401 || res.status === 403) {
 				await res.body?.cancel();
-				throw new AuthError("login required");
-			}
-			if (res.status === 401 || res.status === 403) {
-				await res.body?.cancel();
-				this.auth.token = null;
-				throw new AuthError("forbidden");
+				if (attempt === 0 && token) {
+					const fresh = this.auth.token !== token ? await this.auth.getToken() : await this.auth.getToken(true);
+					if (fresh && fresh !== token) continue;
+				}
+				throw new AuthError(res.status === 403 ? "forbidden" : "login required");
 			}
 			if (RETRY_STATUS.has(res.status) && attempt < RETRIES) {
 				await res.body?.cancel();
@@ -288,10 +301,10 @@ const STREAM_IDLE_MS = 60_000;
  * 会在 socket 的 end 事件里断言失败（assert(!this.paused)），整个进程直接退出，catch 不到。
  * 这里用 node:http(s)，包成和 fetch 一样的 Response（不跟随跳转，和 redirect: "manual" 一致）。
  */
-function streamGet(url, headers) {
+function streamGet(url, headers, signal) {
 	const lib = url.startsWith("https:") ? https : http;
 	return new Promise((resolve, reject) => {
-		const req = lib.get(url, { headers }, (msg) => {
+		const req = lib.get(url, { headers, signal }, (msg) => {
 			const h = new Headers();
 			for (const [k, v] of Object.entries(msg.headers)) if (v !== undefined) h.set(k, Array.isArray(v) ? v.join(", ") : v);
 			const empty = msg.statusCode === 204 || msg.statusCode === 304;

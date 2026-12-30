@@ -17,6 +17,25 @@ describe("UsageGuard", () => {
 		await env.KV.delete("guard:limits-override");
 	});
 
+	it("keeps local-only protection after detach and rejects stale claims in cloud mode", async () => {
+		const guard = guardStub(env);
+		expect(await guard.processingMode()).toBe("prefer");
+		await guard.setProcessingMode("local");
+		expect((await guard.renewDevice("mac")).ok).toBe(true);
+		await guard.detachDevice();
+		expect((await guard.gate()).localOnly).toBe(true);
+		expect(await guard.deviceSkippedPending()).toBe(false);
+		expect((await guard.reserveJob("a")).ok).toBe(false);
+		expect((await guard.reserveJob("a", false, "device")).ok).toBe(true);
+		await guard.setProcessingMode("cloud");
+		expect(await guard.deviceSkippedPending()).toBe(true);
+		expect((await guard.renewDevice("mac")).ok).toBe(false);
+		expect((await guard.reserveJob("b", false, "device")).ok).toBe(false);
+		expect((await guard.reserveJob("b")).ok).toBe(true);
+		await guard.setProcessingMode("prefer");
+		await guard.clearDeviceSkipped();
+	});
+
 	it("does not limit daily jobs, container time or uploads", async () => {
 		const guard = guardStub(env);
 		for (let i = 0; i < 50; i++) expect((await guard.reserveJob(`d${i}`)).ok).toBe(true);

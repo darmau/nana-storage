@@ -20,7 +20,7 @@ import {
 import { compressedKey, compressedMime, compressible } from "./compress";
 import { DERIVED_FILES } from "./derived";
 import { guardStub } from "./guard";
-import { CLAIMABLE_SQL, DEVICE_KINDS, requeueAfterDevice, settleJob, type JobRow } from "./jobs";
+import { CLAIMABLE_SQL, DEVICE_KINDS, requeueAfterDevice, requeuePending, settleJob, type JobRow } from "./jobs";
 import { deriveTargets, hevcKey, processorHandlers, type ProcessorLike } from "./process";
 import type { DeriveInput } from "./processor";
 
@@ -77,6 +77,7 @@ export interface DeviceJobInfo {
 
 export interface DevicePlan {
 	jobId: string;
+	assetId: string;
 	kind: JobKind;
 	/** 认领凭证（jobs.started_at），后续请求都要带上 */
 	token: number;
@@ -134,6 +135,7 @@ interface FileRow {
 export async function planJob(env: Env, job: Pick<JobRow, "id" | "asset_id" | "kind" | "attempts" | "started_at">): Promise<DevicePlan> {
 	const plan: DevicePlan = {
 		jobId: job.id,
+		assetId: job.asset_id,
 		kind: job.kind,
 		token: job.started_at ?? 0,
 		attempts: job.attempts,
@@ -416,13 +418,22 @@ export const device = new Hono<AppEnv>()
 		)
 			.bind(now - JOB_STALE_MS, now - JOB_STALE_MS)
 			.first<{ pending: number; running: number; stuck: number }>();
-		return c.json({ counts, device: await guardStub(c.env).device() });
+		return c.json({ counts, device: await guardStub(c.env).device(), mode: await guardStub(c.env).processingMode() });
 	})
-	/** 开始接管（设备启动或点“转移到设备端执行”）。熔断时拒绝。 */
+	/** 站点处理策略由 Worker 持久化，独立于设备租约。 */
+	.post("/mode", async (c) => {
+		const { mode } = z.object({ mode: z.enum(["local", "prefer", "cloud"]) }).parse(await c.req.json());
+		await guardStub(c.env).setProcessingMode(mode);
+		if (mode === "prefer" && await guardStub(c.env).device()) {
+			// A live device cannot claim cloud-only work skipped in local mode.
+			await requeuePending(c.env);
+		} else if (mode !== "local") await requeueAfterDevice(c.env);
+		return c.json({ mode });
+	})
 	.post("/attach", async (c) => {
 		const { name } = z.object({ name: Name }).parse(await c.req.json());
 		const lease = await guardStub(c.env).renewDevice(name);
-		if (!lease.ok) return c.json({ error: "guard tripped" }, 409);
+		if (!lease.ok) return c.json({ error: lease.reason === "cloud" ? "cloud only" : "guard tripped" }, 409);
 		return c.json({ until: lease.until, pollMs: DEVICE_POLL_MS });
 	})
 	/** 交还云端：租约立即失效，租约期间被消费者 ack 掉的任务马上补发一批，其余由 Cron 继续补发。 */
@@ -436,7 +447,7 @@ export const device = new Hono<AppEnv>()
 		const { name, max } = z.object({ name: Name, max: z.number().int().min(0).max(DEVICE_CLAIM_MAX) }).parse(await c.req.json());
 		const guard = guardStub(env);
 		const lease = await guard.renewDevice(name);
-		if (!lease.ok) return c.json({ error: "guard tripped" }, 409);
+		if (!lease.ok) return c.json({ error: lease.reason === "cloud" ? "cloud only" : "guard tripped" }, 409);
 		if (max === 0) return c.json({ until: lease.until, jobs: [] });
 
 		const now = Date.now();
@@ -453,7 +464,7 @@ export const device = new Hono<AppEnv>()
 		const jobs: DevicePlan[] = [];
 		let stopped = false;
 		for (const job of claimed.sort((a, b) => a.id.localeCompare(b.id))) {
-			const reservation = stopped ? { ok: false as const, reason: "tripped" } : await guard.reserveJob(job.asset_id, job.attempts > 1);
+			const reservation = stopped ? { ok: false as const, reason: "tripped" } : await guard.reserveJob(job.asset_id, job.attempts > 1, "device");
 			if (!reservation.ok) {
 				// 退回 pending，并把这次尝试还回去：不是任务本身的问题（和消费者一样）。
 				stopped = true;

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { after, test } from "node:test";
-import { ApiError } from "../client.mjs";
+import { ApiError, AuthError, NetworkError } from "../client.mjs";
 import { PAGE_GONE_MS, STAGE_MAX_BYTES, Uploads } from "../upload.mjs";
 
 const dirs = [];
@@ -265,3 +265,57 @@ test("cancel aborts an in-flight upload and releases its staging file", async ()
 	assert.equal(u.summary().stagedBytes, 0);
 	assert.deepEqual(await readdir(dir), []);
 });
+
+test("resumes staged data after login without asking for the file again", async () => {
+	let tripped = true;
+	const base = fakeApi();
+	const api = {
+		calls: base.calls,
+		request(path, opts) {
+			if (path === "/uploads" && tripped) return Promise.reject(new AuthError("login required"));
+			return base.request(path, opts);
+		},
+	};
+	const { u } = await setup({ api });
+	const files = [file("e.jpg", "eeee")];
+	const { first } = u.start({ session: "s", files });
+	await sendAll(u, "s", files, first);
+	await new Promise((r) => setTimeout(r, 10));
+	assert.equal(u.summary().stopped, "login");
+	assert.equal(u.summary().counts.staged, 1);
+	assert.deepEqual(u.next("s"), { wait: 5000 });
+
+	tripped = false;
+	u.resumeLogin();
+	await settle(u);
+	assert.equal(u.summary().counts.done, 1);
+	assert.equal(u.summary().stopped, null);
+});
+
+for (const reason of ["login", "network"]) {
+	test(reason + " interruption retains the upload ID and confirmed parts", async () => {
+		const base = fakeApi();
+		let expired = true;
+		const api = {
+			async request(path, opts) {
+				if (expired && path.endsWith("/parts/2")) throw reason === "login" ? new AuthError("login required") : new NetworkError("offline");
+				return base.request(path, opts);
+			},
+		};
+		const { u } = await setup({ api });
+		const files = [file("large.jpg", "abcdefghijkl")];
+		const { first } = u.start({ session: "s", files });
+		await sendAll(u, "s", files, first);
+		for (let i = 0; i < 100 && !u.stopped; i++) await new Promise((resolve) => setTimeout(resolve, 5));
+		assert.equal(u.summary().sent, 4);
+		expired = false;
+		assert.equal(u.stopped, reason);
+		if (reason === "login") u.resumeLogin();
+		else u.resume();
+		await settle(u);
+		assert.equal(u.summary().counts.done, 1);
+		assert.deepEqual(base.calls.map((c) => c.path), [
+			"/uploads", "/uploads/U1-0/parts/1", "/uploads/U1-0/parts/2", "/uploads/U1-0/parts/3", "/uploads/U1-0/complete",
+		]);
+	});
+}

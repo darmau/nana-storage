@@ -9,6 +9,7 @@ beforeAll(() => mockAccessJwks());
 
 beforeEach(async () => {
 	await guardStub(env).reset();
+	await guardStub(env).setProcessingMode("prefer");
 	await guardStub(env).detachDevice();
 	await guardStub(env).clearDeviceSkipped();
 	await env.DB.batch([
@@ -113,6 +114,20 @@ describe("device lease", () => {
 		// 消息回到容器路径
 		expect(await handleJobMessage({ jobId: "J-A1" }, env, { slotWaitMs: 0 })).toBe("ack");
 		expect(ran).toBe(1);
+	});
+
+	it("keeps pending work off the cloud after a local-only device disconnects", async () => {
+		await seed("LOCAL");
+		expect((await call("POST", "/device/mode", { mode: "local" })).status).toBe(200);
+		await call("POST", "/device/attach", { name: "mac" });
+		await call("POST", "/device/detach", {});
+		expect((await call("GET", "/device/queue")).json.mode).toBe("local");
+		expect(await handleJobMessage({ jobId: "J-LOCAL" }, env)).toBe("ack");
+		expect(await requeueAfterDevice(env)).toBe(0);
+		expect(await job("J-LOCAL")).toMatchObject({ status: "pending", attempts: 0 });
+		expect((await call("POST", "/device/claim", { name: "mac", max: 1 })).json.jobs).toHaveLength(1);
+		await call("POST", "/device/mode", { mode: "cloud" });
+		expect((await call("POST", "/device/claim", { name: "mac", max: 1 })).status).toBe(409);
 	});
 
 	it("gives the device UI queue counts without file names", async () => {

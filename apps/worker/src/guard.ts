@@ -279,6 +279,16 @@ export class UsageGuard extends DurableObject<Env> {
 
 	// ---- 设备端处理
 
+	async processingMode(): Promise<"local" | "prefer" | "cloud"> {
+		const mode = this.get("processing_mode");
+		return mode === "local" || mode === "cloud" ? mode : "prefer";
+	}
+
+	async setProcessingMode(mode: "local" | "prefer" | "cloud") {
+		this.set("processing_mode", mode);
+		if (mode === "cloud") this.set("device_until", null);
+	}
+
 	private deviceLease(now = Date.now()): DeviceLease | null {
 		const until = Number(this.get("device_until"));
 		return until > now ? { name: this.get("device_name") ?? "", until } : null;
@@ -288,15 +298,17 @@ export class UsageGuard extends DurableObject<Env> {
 	 * 队列消费者处理每条消息之前调用（代替 isTripped，仍然只有一次 DO 调用）。
 	 * 设备租约有效时返回 device: true，消费者直接 ack，并记下有消息被跳过，租约失效后由 Cron 补发。
 	 */
-	async gate(): Promise<{ tripped: boolean; device: boolean }> {
+	async gate(): Promise<{ tripped: boolean; device: boolean; localOnly: boolean }> {
 		const tripped = this.get("tripped") === "1";
 		const device = !tripped && this.deviceLease() !== null;
-		if (device) this.set("device_skipped", "1");
-		return { tripped, device };
+		const localOnly = this.get("processing_mode") === "local";
+		if (device || localOnly) this.set("device_skipped", "1");
+		return { tripped, device, localOnly };
 	}
 
 	/** 设备开始或继续接管任务（attach 和每次认领都调用）。熔断时拒绝。 */
-	async renewDevice(name: string): Promise<{ ok: true; until: number } | { ok: false; reason: "tripped" }> {
+	async renewDevice(name: string): Promise<{ ok: true; until: number } | { ok: false; reason: "tripped" | "cloud" }> {
+		if (this.get("processing_mode") === "cloud") return { ok: false, reason: "cloud" };
 		if (this.get("tripped") === "1") return { ok: false, reason: "tripped" };
 		const until = Date.now() + DEVICE_LEASE_MS;
 		this.set("device_until", String(until));
@@ -319,11 +331,11 @@ export class UsageGuard extends DurableObject<Env> {
 	 * 补发完以后调用 clearDeviceSkipped()；还有剩下的就留着标志，下一小时继续。
 	 */
 	async deviceSkippedPending(): Promise<boolean> {
-		return this.get("device_skipped") === "1" && this.deviceLease() === null && this.get("tripped") !== "1";
+		return this.get("processing_mode") !== "local" && this.get("device_skipped") === "1" && this.deviceLease() === null && this.get("tripped") !== "1";
 	}
 
 	async clearDeviceSkipped() {
-		if (this.deviceLease() === null) this.set("device_skipped", null);
+		if (this.get("processing_mode") !== "local" && this.deviceLease() === null) this.set("device_skipped", null);
 	}
 
 	/**
@@ -331,7 +343,13 @@ export class UsageGuard extends DurableObject<Env> {
 	 * 会预先记 1 个任务；容器时长在 recordContainer() 里按实际值记。
 	 * retry：这是任务的自动重试（第 2 次及以后的尝试）。自动重试和全部运行分别有每小时上限（见 limits.ts）。
 	 */
-	async reserveJob(assetId: string, retry = false): Promise<{ ok: true } | { ok: false; reason: string }> {
+	async reserveJob(assetId: string, retry = false, source: "device" | "cloud" = "cloud"): Promise<{ ok: true } | { ok: false; reason: string }> {
+		// Policy may have changed while waiting for a processor slot.
+		const mode = this.get("processing_mode");
+		if ((source === "cloud" && mode === "local") || (source === "device" && mode === "cloud")) {
+			this.set("device_skipped", "1");
+			return { ok: false, reason: "policy" };
+		}
 		const now = Date.now();
 		if (this.get("tripped") === "1") return { ok: false, reason: "tripped" };
 

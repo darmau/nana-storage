@@ -39,22 +39,34 @@
 				<div class="lib-head">
 					<nav id="crumbs" class="crumbs" aria-label="breadcrumb"></nav>
 					<div class="lib-actions">
-						<button id="up-files" class="btn primary" data-i18n="upload.pickFiles"></button>
-						<button id="up-dir" class="btn" data-i18n="upload.pickFolder"></button>
+						<input id="size" type="range" min="96" max="260" step="8" value="136" data-i18n-title="ui.size" />
+						<details id="upload-menu">
+							<summary class="btn primary" data-i18n="ui.upload"></summary>
+							<div class="menu">
+								<button id="up-files" class="btn" data-i18n="upload.pickFiles"></button>
+								<button id="up-dir" class="btn" data-i18n="upload.pickFolder"></button>
+							</div>
+						</details>
 						<input id="up-input-files" type="file" multiple hidden />
 						<input id="up-input-dir" type="file" webkitdirectory multiple hidden />
 					</div>
 				</div>
-				<p id="up-hint" class="muted small"></p>
+				<div id="up-hint" class="muted small">
+					<span id="upload-message"></span>
+					<button id="protect" hidden data-i18n="ui.protect"></button>
+				</div>
 				<p id="lib-error" class="error small" hidden></p>
+				<h2 id="folder-title" hidden></h2>
 				<div id="folders" class="folders"></div>
+				<h2 id="photo-title" hidden></h2>
 				<div id="photos" class="photos"></div>
 				<p id="lib-empty" class="empty" data-i18n="library.empty" hidden></p>
 				<div><button id="lib-more" class="btn" data-i18n="library.more" hidden></button></div>
 				<div id="drop" class="drop" hidden><span data-i18n="library.drop"></span></div>
 			</main>
 
-			<aside class="tasks">
+			<button id="dock" aria-controls="tasks" aria-expanded="false"></button>
+			<aside class="tasks" id="tasks" hidden>
 				<section class="stats">
 					<div class="stat"><span class="label" data-i18n="stats.active"></span><strong id="s-active">–</strong><span class="sub" id="s-active-sub"></span></div>
 					<div class="stat"><span class="label" data-i18n="stats.rate"></span><strong id="s-rate">–</strong><span class="sub" data-i18n="stats.rateSub"></span></div>
@@ -64,13 +76,20 @@
 
 				<section id="up-progress" class="panel" hidden>
 					<div class="row"><h2 data-i18n="upload.title"></h2></div>
+					<p id="send-text" class="small"></p>
+					<div class="bar"><i id="send-fill"></i></div>
+					<h3 data-i18n="ui.toAlbum"></h3>
 					<div class="bar"><i id="up-fill"></i></div>
 					<p id="up-text" class="small"></p>
+					<div id="local-progress" hidden>
+						<p id="processed" class="small"></p>
+						<div class="bar"><i id="process-fill"></i></div>
+					</div>
 					<p id="up-alert" class="error small" hidden></p>
 					<div class="upload-actions">
-						<button id="up-cancel" class="btn small-btn" data-i18n="upload.cancel" hidden></button>
-						<button id="up-resume" class="btn small-btn" data-i18n="upload.resume" hidden></button>
-						<button id="up-clear" class="btn small-btn" data-i18n="upload.clear" hidden></button>
+								<button id="up-cancel" class="btn small-btn" data-i18n="upload.cancel" hidden></button>
+								<button id="up-resume" class="btn small-btn" data-i18n="upload.resume" hidden></button>
+								<button id="up-clear" class="btn small-btn" data-i18n="upload.clear" hidden></button>
 					</div>
 					<ul id="up-list" class="failures"></ul>
 				</section>
@@ -99,14 +118,27 @@
 				<a id="settings-back" class="btn" href="#" data-i18n="nav.back"></a>
 				<h2 class="page-title" data-i18n="nav.settings"></h2>
 			</div>
+			<section id="welcome" hidden>
+				<h2 data-i18n="ui.welcome"></h2>
+				<p class="muted" data-i18n="ui.steps"></p>
+			</section>
 			<form id="config">
 				<fieldset>
 					<legend data-i18n="settingsPage.connection"></legend>
 					<label><span data-i18n="form.site"></span><input name="site" type="url" placeholder="https://photos.example.com" required /></label>
+					<p id="expiry" class="muted small"></p>
 					<label><span data-i18n="form.name"></span><input name="name" maxlength="64" /></label>
 				</fieldset>
 				<fieldset>
 					<legend data-i18n="settingsPage.processing"></legend>
+					<label><span data-i18n="ui.policy"></span>
+						<select id="mode" disabled>
+							<option value="local" data-i18n="ui.local"></option>
+							<option value="prefer" data-i18n="ui.prefer"></option>
+							<option value="cloud" data-i18n="ui.cloud"></option>
+						</select>
+						<span class="muted small" id="policy-help"></span>
+					</label>
 					<label><span data-i18n="form.concurrency"></span><input name="concurrency" type="number" min="1" max="64" /><span id="cpus" class="muted small"></span></label>
 					<label class="check"><input name="autoAttach" type="checkbox" /><span data-i18n="form.autoAttach"></span></label>
 				</fieldset>
@@ -127,5 +159,13 @@
 				</div>
 			</form>
 		</div>
+		<dialog id="viewer">
+			<button id="close" data-i18n-title="ui.close">×</button>
+			<button id="prev" data-i18n-title="ui.prev">‹</button>
+			<img id="preview" alt="" />
+			<button id="next" data-i18n-title="ui.next">›</button>
+			<button id="retry" hidden data-i18n="ui.retry"></button>
+			<span id="position"></span>
+		</dialog>
 	</body>
 </html>

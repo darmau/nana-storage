@@ -129,7 +129,7 @@ export async function handleJobMessage(
 	const guard = guardStub(env);
 	const gate = await guard.gate();
 	// 熔断：任务留在 pending，恢复时补发。
-	if (gate.tripped) return "ack";
+	if (gate.tripped || gate.localOnly) return "ack";
 
 	const job = await env.DB.prepare(
 		"SELECT id, asset_id, kind, status, attempts, started_at FROM jobs WHERE id = ?",

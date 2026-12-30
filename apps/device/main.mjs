@@ -103,9 +103,43 @@ let healthy = false;
 let wake = () => {};
 let consecutiveFailures = 0;
 let stopping = false;
+const interruptedClaims = new Map();
+let resumeAttached = false;
+let mode = null;
+
+async function readQueue() {
+	const client = api;
+	const queue = await client.request("/device/queue");
+	if (client === api) mode = queue.mode ?? null;
+	return queue;
+}
+
+async function restoreLogin(identity) {
+	if (identity !== auth) return;
+	try {
+		await readQueue();
+		if (identity !== auth) return;
+		state.need = null;
+		state.lastError = null;
+		for (const [jobId, token] of interruptedClaims) {
+			if (identity !== auth) return;
+			await api.request(`/device/jobs/${encodeURIComponent(jobId)}/release`, { method: "POST", json: { t: token } }).catch((e) => {
+				if (e instanceof AuthError) throw e;
+			});
+			interruptedClaims.delete(jobId);
+		}
+		if (!state.attached) await loop;
+		if (identity !== auth) return;
+		if (mode !== "cloud" && (resumeAttached || config.autoAttach) && !state.attached && healthy) await actions.attach();
+		resumeAttached = false;
+		uploads.resumeLogin();
+	} catch (error) {
+		if (identity === auth) handleError(error);
+	}
+}
 
 function startLoop() {
-	if (loop || !api || stopping || !healthy) return;
+	if (mode === "cloud" || loop || !api || stopping || !healthy) return;
 	loop = runLoop().finally(() => {
 		loop = null;
 	});
@@ -121,12 +155,18 @@ async function runLoop() {
 		let jobs = [];
 		try {
 			const r = await api.request("/device/claim", { method: "POST", json: { name: config.name, max: Math.min(free, CLAIM_MAX) } });
+			if (!state.attached) {
+				for (const job of r.jobs) {
+					await api.request(`/device/jobs/${encodeURIComponent(job.jobId)}/release`, { method: "POST", json: { t: job.token } }).catch(() => {});
+				}
+				break;
+			}
 			state.leaseUntil = r.until;
 			jobs = r.jobs;
 			backoff = 0;
 			state.lastError = null;
 		} catch (e) {
-			if (!handleError(e)) break;
+			if (!state.attached || !handleError(e)) break;
 			backoff = Math.min(60_000, Math.max(10_000, backoff * 2));
 			await waitFor(backoff);
 			continue;
@@ -155,11 +195,17 @@ function waitFor(ms) {
 /** 返回 false 表示循环要停（需要用户处理）。 */
 function handleError(e) {
 	if (e instanceof AuthError) {
-		state.need = "login";
+		resumeAttached ||= state.attached;
+		state.need = e.message === "forbidden" ? "forbidden" : "login";
 		state.attached = false;
 		return false;
 	}
 	// 服务器上还没有 /api/device（这次的改动还没部署）
+	if (e instanceof ApiError && e.code === "cloud only") {
+		mode = "cloud";
+		state.attached = false;
+		return false;
+	}
 	if (e instanceof ApiError && e.status === 404) {
 		state.need = "server";
 		state.attached = false;
@@ -177,6 +223,7 @@ function handleError(e) {
 function start(plan) {
 	const entry = {
 		jobId: plan.jobId,
+		assetId: plan.assetId,
 		kind: plan.kind,
 		name: plan.info?.name ?? null,
 		assetKind: plan.info?.assetKind ?? null,
@@ -197,7 +244,14 @@ function start(plan) {
 
 function finish(entry, status, error) {
 	state.active.delete(entry.jobId);
+	if (error instanceof AuthError) {
+		interruptedClaims.set(entry.jobId, entry.token);
+		handleError(error);
+		wake();
+		return;
+	}
 	if (status === "done") {
+		if (entry.kind === "process" && entry.assetId) uploads.processed(entry.assetId);
 		state.done++;
 		consecutiveFailures = 0;
 		if (entry.source === "local") {
@@ -236,6 +290,7 @@ function finish(entry, status, error) {
 }
 
 async function detach() {
+	resumeAttached = false;
 	state.attached = false;
 	// 不再由本机处理：等处理的暂存文件删掉（云端从 R2 读）
 	uploads.dropReady();
@@ -282,9 +337,9 @@ const LIB_ROUTES = [
 		return m && FOLDER_ID.test(m[1]) && Number.isInteger(offset) && offset >= 0 && offset < 1e7 && { path: `/folders/${m[1]}/assets?offset=${offset}` };
 	},
 	(u) => {
-		const m = /^\/api\/lib\/thumb\/([0-9A-Z]{26})$/.exec(u.pathname);
+		const m = /^\/api\/lib\/(thumb|preview)\/([0-9A-Z]{26})$/.exec(u.pathname);
 		const v = Number(u.searchParams.get("v"));
-		return m && Number.isInteger(v) && v >= 0 && { path: `/a/${m[1]}/thumb?v=${v}`, stream: true };
+		return m && Number.isInteger(v) && v >= 0 && { path: `/a/${m[2]}/${m[1]}?v=${v}`, stream: true };
 	},
 ];
 
@@ -344,7 +399,9 @@ function publicState() {
 	trimFinished(now);
 	return {
 		config,
-		need: state.need,
+		mode,
+		expiresAt: auth?.expiresAt ?? null,
+		need: state.need ?? (["login", "forbidden"].includes(uploads.stopped) ? uploads.stopped : null),
 		attached: state.attached,
 		leaseUntil: state.leaseUntil,
 		loginUrl: auth?.loginUrl ?? null,
@@ -375,26 +432,41 @@ const actions = {
 		if (input.concurrency !== undefined) next.concurrency = Math.min(64, Math.max(1, Math.floor(Number(input.concurrency)) || 1));
 		if (input.autoAttach !== undefined) next.autoAttach = Boolean(input.autoAttach);
 		const siteChanged = next.site !== config.site;
+		if (siteChanged && (uploads.summary().total || state.active.size)) throw new Error("clear uploads first");
 		config = next;
 		await saveConfig();
 		if (siteChanged) {
 			await detach();
+			await loop;
+			state.need = null;
+			mode = null;
+			interruptedClaims.clear();
 			site = normalizeSite(config.site);
 			auth = new Auth(site);
 			api = new Api(site, auth);
-			state.need = null;
+			await restoreLogin(auth);
 		}
 		wake();
 	},
 	async login() {
 		if (!auth) throw new Error("site required");
-		const url = await auth.startLogin();
-		state.need = null;
-		// 登录完成后（cloudflared 退出）自动接管
-		auth.login?.promise.then(() => {
-			if (config.autoAttach) startLoop();
-		});
+		const identity = auth;
+		resumeAttached ||= state.attached;
+		const url = await identity.startLogin(() => restoreLogin(identity));
 		return { url };
+	},
+	async mode(input) {
+		if (!api) throw new Error("site required");
+		const result = await api.request("/device/mode", { method: "POST", json: { mode: input.mode } });
+		mode = result.mode;
+		if (mode === "cloud") {
+			state.attached = false;
+			resumeAttached = false;
+			uploads.dropReady();
+			wake();
+		} else if (state.attached) wake();
+		else if (config.autoAttach) startLoop();
+		return result;
 	},
 	async attach() {
 		if (!api) throw new Error("site required");
@@ -412,6 +484,8 @@ const actions = {
 	// ---- 上传（upload.mjs）。文件内容走 PUT /api/upload/file/:index，见下面的路由
 	async "upload/start"(input) {
 		if (!api) throw new Error("site required");
+		if (uploads.stopped) throw new Error(uploads.stopped);
+		if ((await auth.getToken()) === null) throw new AuthError("login required");
 		return uploads.start(input);
 	},
 	async "upload/next"(input) {
@@ -446,8 +520,11 @@ const server = createServer(async (req, res) => {
 		const lib = req.method === "GET" && LIB_ROUTES.map((r) => r(url)).find(Boolean);
 		if (lib) {
 			if (!api) return send(res, 409, { error: "site required" });
-			if (!lib.stream) return send(res, 200, await api.request(lib.path));
-			return await proxyFile(res, await api.request(lib.path, { stream: true }));
+			const controller = new AbortController();
+			res.once("close", () => controller.abort());
+			const data = await api.request(lib.path, { stream: lib.stream, signal: controller.signal });
+			if (!lib.stream) return send(res, 200, data);
+			return await proxyFile(res, data);
 		}
 		const file = req.method === "PUT" && /^\/api\/upload\/file\/(\d{1,7})$/.exec(url.pathname);
 		if (file) {
@@ -459,7 +536,7 @@ const server = createServer(async (req, res) => {
 		if (req.method === "GET" && url.pathname === "/api/server") {
 			// 服务器上的队列（排队 / 处理中），界面有上限地刷新
 			if (!api) return send(res, 200, null);
-			return send(res, 200, await api.request("/device/queue"));
+			return send(res, 200, await readQueue());
 		}
 		if (req.method === "POST" && url.pathname.startsWith("/api/")) {
 			// 写操作要带自定义头：别的网站不能跨站发这种请求
@@ -476,7 +553,8 @@ const server = createServer(async (req, res) => {
 		}
 		send(res, 405, "method not allowed", "text/plain");
 	} catch (e) {
-		if (e instanceof AuthError) state.need = "login";
+		if (res.destroyed) return;
+		if (e instanceof AuthError) state.need = e.message === "forbidden" ? "forbidden" : "login";
 		// 流式代理中途出错：响应头已经发出去了，只能断开
 		if (res.headersSent) return res.destroy();
 		send(res, e?.code === "ENOENT" ? 404 : 400, { error: e instanceof ApiError ? e.code : String(e?.message ?? e) });

@@ -195,22 +195,100 @@ function renderStats(s) {
 	}
 }
 
+function preference(key, value) {
+	try {
+		if (value === undefined) return localStorage.getItem(key);
+		localStorage.setItem(key, value);
+	} catch {}
+}
+
+let previousMode = "";
+let previousAlert;
+function modeHelp() {
+	$("policy-help").textContent = $("mode").disabled ? T.ui.unknown : T.ui[$("mode").value + "Help"];
+}
+$("mode").onchange = modeHelp;
+function showTasks(open) {
+	$("tasks").hidden = !open;
+	$("dock").setAttribute("aria-expanded", String(open));
+}
+$("dock").onclick = () => {
+	showTasks($("tasks").hidden);
+	preference("nana-device:tasks", String(!$("tasks").hidden));
+};
+showTasks(preference("nana-device:tasks") === "true");
+$("size").oninput = () => {
+	$("photos").style.setProperty("--tile", $("size").value + "px");
+	preference("nana-device:size", $("size").value);
+};
+$("size").value = preference("nana-device:size") || "136";
+$("size").oninput();
+document.addEventListener("click", (e) => {
+	if (!e.target.closest("summary")) $("upload-menu").open = false;
+});
+
+function renderWorkspace(s, leased) {
+	if (previousMode !== s.mode) {
+		previousMode = s.mode;
+		$("mode").disabled = !s.mode;
+		$("mode").value = s.mode || "";
+		modeHelp();
+	}
+	const setup = !s.config.site;
+	if (setup && !inSettings()) location.hash = "#settings";
+	document.body.classList.toggle("setup", setup);
+	$("welcome").hidden = !setup;
+	$("config").querySelector("button").textContent = setup ? T.ui.connect : T.form.save;
+	$("expiry").textContent = s.expiresAt ? T.ui.expires + " " + new Date(s.expiresAt).toLocaleString(LANG) : "";
+	const u = s.uploads;
+	const c = u.counts;
+	const queued = server?.counts?.pending;
+	const alert = u.stopped || u.orphaned || u.failed.length || s.failed;
+	if (alert && previousAlert !== alert) showTasks(true);
+	previousAlert = alert;
+	const summary = [
+		u.total && T.ui.toAlbum + " " + (c.done + c.duplicate) + " / " + u.total,
+		s.active.length && T.stats.active + " " + s.active.length,
+		queued && T.stats.queue + " " + fmtNum(queued),
+		leased && s.perMinute && $("s-rate").textContent + " / min",
+		leased && queued && s.perMinute && T.stats.eta(fmtMs(queued * 60000 / s.perMinute)),
+	].filter(Boolean);
+	$("dock").classList.toggle("attention", Boolean(alert));
+	$("dock").textContent = (alert ? "⚠  " : "") + T.ui.tasks + "　 ·　 " + (summary.join("　 ·　 ") || T.ui.idle);
+}
+
 function render(s) {
+	if (current && current.config.site !== s.config.site) {
+		folder = "root";
+		crumbsFolder = null;
+		$("folders").replaceChildren();
+		$("photos").replaceChildren();
+		$("crumbs").replaceChildren();
+		cancelImages();
+		navigation?.abort();
+		loading++;
+	}
+	if (current?.config.site !== s.config.site || (current?.need && !s.need)) {
+		libraryStarted = false;
+		server = null;
+	}
 	current = s;
 	const leased = s.attached && s.leaseUntil > s.now;
 	const pill = $("pill");
 	pill.className = `pill ${leased ? "on" : s.attached ? "wait" : ""}`;
-	pill.lastChild.textContent = leased ? T.pill.on : s.attached ? T.pill.wait : T.pill.off;
+	pill.lastChild.textContent = leased ? T.pill.on : s.attached ? T.pill.wait : s.mode === "local" ? T.ui.waiting : T.pill.off;
 	const toggle = $("toggle");
-	toggle.hidden = !s.config.site || s.need === "login";
-	toggle.textContent = s.attached ? T.toggle.detach : T.toggle.attach;
+	toggle.hidden = !s.config.site || s.need === "login" || s.need === "forbidden" || s.mode === "cloud";
+	pill.hidden = !s.config.site;
+	toggle.textContent = s.attached ? (s.mode === "local" ? T.ui.pause : T.toggle.detach) : T.toggle.attach;
 	toggle.className = `btn ${s.attached ? "" : "primary"}`;
-	$("subtitle").textContent = s.config.site ? `${s.config.name} · ${s.config.site.replace(/^https?:\/\//, "")}` : T.tagline;
+	$("subtitle").textContent = s.config.site ? `${s.need || s.lastError ? T.ui.offline : server || leased ? T.ui.connected : T.pill.wait} · ${s.config.name} · ${s.config.site.replace(/^https?:\/\//, "")}` : T.tagline;
 
 	renderNeed(s);
 	showError(s.need ? null : s.lastError);
 	renderUpload(s, leased);
 	renderStats(s);
+	renderWorkspace(s, leased);
 	renderActive(s);
 	renderRecent(s);
 
@@ -223,39 +301,33 @@ function render(s) {
 		f.lang.value = LANG_PREF;
 		$("cpus").textContent = T.form.cpusHint(s.cpus);
 		formFilled = true;
-		// 还没填站点地址：先打开设置
-		if (!s.config.site && !inSettings()) location.hash = "#settings";
 	}
 }
 
 function renderNeed(s) {
 	const box = $("need");
-	const key = `${s.need}|${s.loginUrl}`;
+	const soon = s.expiresAt && s.expiresAt - s.now < 300_000;
+	const key = `${s.need}|${s.loginUrl}|${soon}`;
 	if (box.dataset.key === key) return;
 	box.dataset.key = key;
 	box.replaceChildren();
-	box.hidden = !s.need && !s.loginUrl;
+	box.hidden = !s.need && !s.loginUrl && !soon;
 	const p = (text) => box.append(el("p", "", text));
 	if (s.loginUrl) {
 		p(T.need.loginLink);
-		const a = el("a", "", s.loginUrl);
+		const a = el("a", "btn primary", T.need.loginButton);
 		a.href = s.loginUrl;
 		a.target = "_blank";
 		a.rel = "noopener noreferrer";
 		box.append(a);
 		return;
 	}
-	if (s.need === "site") {
-		p(T.need.site);
-		const a = el("a", "btn primary", T.need.siteButton);
-		a.href = "#settings";
-		box.append(a);
-	}
+	if (s.need === "site") box.hidden = true;
 	if (s.need === "server") p(T.need.server);
 	if (s.need === "tripped") p(T.need.tripped);
-	if (s.need === "login") {
-		p(T.need.login);
-		const b = el("button", "btn primary", T.need.loginButton);
+	if (s.need === "login" || s.need === "forbidden" || (!s.need && soon)) {
+		p(s.need === "forbidden" ? T.ui.forbidden : s.need ? T.need.login : T.ui.soon);
+		const b = el("button", "btn primary", s.uploads.total ? T.ui.signin : T.need.loginButton);
 		b.onclick = () => post("login").then(poll, showError);
 		box.append(b);
 	}
@@ -312,7 +384,7 @@ const coverSrc = (c) => {
 };
 
 async function getJson(path) {
-	const res = await fetch(path);
+	const res = await fetch(path, { signal: navigation.signal, priority: "high" });
 	const data = await res.json().catch(() => ({}));
 	if (!res.ok) throw data.error ? data : new Error(String(res.status));
 	return data;
@@ -327,7 +399,7 @@ function go(id) {
 	}
 }
 function route() {
-	const settings = inSettings();
+	const settings = inSettings() || (current && !current.config.site);
 	document.body.dataset.view = settings ? "settings" : "library";
 	if (settings) {
 		window.scrollTo(0, 0);
@@ -346,32 +418,112 @@ $("settings-back").onclick = (e) => {
 	if (folder === "root") route();
 };
 
+let navigation;
+const visible = new Set();
+const inflight = new Set();
+const observer = new IntersectionObserver((entries) => {
+	for (const { target, isIntersecting } of entries) {
+		if (isIntersecting && target.isConnected) visible.add(target);
+		else visible.delete(target);
+	}
+	pumpImages();
+});
+
+function pumpImages() {
+	while (visible.size && inflight.size < 3) {
+		const img = [...visible].find((node) => node.closest(".photo")) ?? visible.values().next().value;
+		visible.delete(img);
+		observer.unobserve(img);
+		if (!img.isConnected) continue;
+		inflight.add(img);
+		img.onload = img.onerror = (event) => {
+			inflight.delete(img);
+			if (event.type === "error") {
+				const retry = el("button", "retry", "↻");
+				retry.title = T.ui.retry;
+				retry.onclick = (e) => {
+					e.preventDefault();
+					e.stopPropagation();
+					retry.replaceWith(thumbnail(img.dataset.url));
+				};
+				img.replaceWith(retry);
+			}
+			pumpImages();
+		};
+		img.src = img.dataset.url;
+	}
+}
+
+function thumbnail(url) {
+	const img = new Image();
+	img.alt = "";
+	img.decoding = "async";
+	img.fetchPriority = "low";
+	img.dataset.url = url;
+	observer.observe(img);
+	return img;
+}
+
+function cancelImages() {
+	observer.disconnect();
+	visible.clear();
+	for (const img of inflight) {
+		img.onload = img.onerror = null;
+		img.removeAttribute("src");
+	}
+	inflight.clear();
+}
+
+function heading(id, title, count) {
+	$(id).hidden = !count;
+	$(id).textContent = title + " · " + fmtNum(count);
+}
+
 async function loadFolder({ keepScroll = false } = {}) {
 	const ticket = ++loading;
+	navigation?.abort();
+	navigation = new AbortController();
+	const path = "/api/lib/folders/" + folder;
 	const libError = $("lib-error");
-	try {
-		const [info, page] = await Promise.all([getJson(`/api/lib/folders/${folder}`), getJson(`/api/lib/folders/${folder}/assets?offset=0`)]);
+	libError.hidden = true;
+	nextOffset = null;
+	$("lib-more").hidden = $("lib-empty").hidden = true;
+	if (!keepScroll) {
+		cancelImages();
+		$("viewer").close();
+		$("crumbs").textContent = T.ui.loading;
+		$("folders").replaceChildren();
+		$("photos").replaceChildren();
+		$("folder-title").hidden = $("photo-title").hidden = true;
+		window.scrollTo(0, 0);
+	}
+	$("photos").classList.add("loading");
+	const report = (e) => {
 		if (ticket !== loading) return;
-		libError.hidden = true;
-		crumbs = info.path;
+		libError.hidden = false;
+		libError.textContent = errorText(e) || T.library.loadFailed;
+		if (e?.error === "not found" && folder !== "root") go("root");
+	};
+	const info = getJson(path).then((data) => {
+		if (ticket !== loading) return;
+		crumbs = data.path;
 		crumbsFolder = folder;
 		renderCrumbs();
-		renderFolders(info.children);
+		renderFolders(data.children);
+		heading("folder-title", T.ui.folders, data.children.length);
+	}).catch(report);
+	const assets = getJson(path + "/assets?offset=0").then((page) => {
+		if (ticket !== loading) return;
 		$("photos").replaceChildren();
 		appendPhotos(page.items);
 		nextOffset = page.next;
 		$("lib-more").hidden = nextOffset === null;
-		$("lib-empty").hidden = info.children.length > 0 || page.items.length > 0;
-		if (!keepScroll) window.scrollTo(0, 0);
-	} catch (e) {
-		if (ticket !== loading) return;
-		libError.hidden = false;
-		libError.textContent = e?.error === "not found" ? errorText(e) : `${T.library.loadFailed}${e?.error ? ` (${errorText(e)})` : ""}`;
-		// 文件夹被删掉了：回到根目录
-		if (e?.error === "not found" && folder !== "root") go("root");
-	}
+	}).catch(report);
+	await Promise.all([info, assets]);
+	if (ticket !== loading) return;
+	$("photos").classList.remove("loading");
+	$("lib-empty").hidden = !libError.hidden || Boolean($("folders").childElementCount || $("photos").childElementCount);
 }
-
 function renderCrumbs() {
 	const nav = $("crumbs");
 	nav.replaceChildren();
@@ -400,15 +552,7 @@ function renderFolders(children) {
 		const shown = f.covers.slice(0, f.covers.length >= 9 ? 9 : f.covers.length >= 4 ? 4 : 1);
 		const cover = el("div", `cover${shown.length === 9 ? " g9" : shown.length === 4 ? " g4" : ""}`);
 		if (!shown.length) cover.append(el("span", "ph", "▢"));
-		for (const c of shown) {
-			const img = new Image();
-			img.alt = "";
-			img.loading = "lazy";
-			img.decoding = "async";
-			img.onerror = () => (img.style.visibility = "hidden");
-			img.src = coverSrc(c);
-			cover.append(img);
-		}
+		for (const c of shown) cover.append(thumbnail(coverSrc(c)));
 		a.append(cover, el("span", "fname", f.name), el("span", "fsub", T.library.count(fmtNum(f.count))));
 		root.append(a);
 	}
@@ -418,18 +562,44 @@ function appendPhotos(items) {
 	const root = $("photos");
 	for (const [id, , , kind, , durationMs, , rev] of items) {
 		const box = el("div", "photo");
-		const img = new Image();
-		img.alt = "";
-		img.loading = "lazy";
-		img.decoding = "async";
-		img.onerror = () => img.remove();
-		img.src = thumbSrc(id, rev);
-		box.append(img);
-		if (kind === 1 && durationMs) box.append(el("span", "dur", fmtDuration(durationMs)));
+		const open = el("button", "open-photo");
+		open.title = T.ui.photos + " " + (root.childElementCount + 1);
+		open.dataset.preview = "/api/lib/preview/" + id + "?v=" + rev;
+		open.onclick = () => preview(open);
+		box.append(thumbnail(thumbSrc(id, rev)), open);
+		if (kind) box.append(el("span", "dur", kind === 2 ? T.assetKinds.live : durationMs ? fmtDuration(durationMs) : T.assetKinds.video));
 		root.append(box);
 	}
+	heading("photo-title", T.ui.photos, root.childElementCount);
 }
 
+let selected;
+function preview(node) {
+	if (!node) return;
+	selected = node;
+	const photos = [...document.querySelectorAll(".open-photo")];
+	const index = photos.indexOf(node);
+	$("position").textContent = (index + 1) + " / " + photos.length;
+	$("prev").disabled = !index;
+	$("next").disabled = index === photos.length - 1;
+	$("retry").hidden = true;
+	$("preview").hidden = false;
+	$("preview").src = node.dataset.preview;
+	if (!$("viewer").open) $("viewer").showModal();
+}
+$("preview").onerror = () => {
+	$("preview").hidden = true;
+	$("retry").hidden = false;
+};
+$("retry").onclick = () => preview(selected);
+$("close").onclick = () => $("viewer").close();
+$("viewer").onclose = () => $("preview").removeAttribute("src");
+$("prev").onclick = () => preview(selected.parentElement.previousElementSibling?.querySelector("button.open-photo"));
+$("next").onclick = () => preview(selected.parentElement.nextElementSibling?.querySelector("button.open-photo"));
+$("viewer").onkeydown = (e) => {
+	if (e.key === "ArrowLeft") $("prev").click();
+	if (e.key === "ArrowRight") $("next").click();
+};
 const fmtDuration = (ms) => {
 	const s = Math.round(ms / 1000);
 	return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
@@ -438,14 +608,16 @@ const fmtDuration = (ms) => {
 $("lib-more").onclick = async () => {
 	if (nextOffset === null) return;
 	const button = $("lib-more");
+	const ticket = loading;
 	button.disabled = true;
 	try {
 		const page = await getJson(`/api/lib/folders/${folder}/assets?offset=${nextOffset}`);
+		if (ticket !== loading) return;
 		appendPhotos(page.items);
 		nextOffset = page.next;
 		button.hidden = nextOffset === null;
 	} catch (e) {
-		showError(e);
+		if (ticket === loading) showError(e);
 	} finally {
 		button.disabled = false;
 	}
@@ -461,6 +633,7 @@ function refreshAfterUpload(done) {
 	if (refreshTimer) return;
 	refreshTimer = setTimeout(() => {
 		refreshTimer = 0;
+		if ($("viewer").open || window.scrollY > 0) return;
 		void loadFolder({ keepScroll: true });
 	}, 10_000);
 }
@@ -476,6 +649,7 @@ async function pick(files, paths) {
 			tzOffsetMin: -new Date().getTimezoneOffset(),
 			files: files.map((f, i) => ({ name: f.name, relativePath: paths?.[i] ?? f.name, size: f.size, lastModified: f.lastModified })),
 		});
+		showTasks(true);
 		files.forEach((f, i) => picked.set(r.first + i, f));
 		for (const index of r.skipped) picked.delete(index);
 		showError(null);
@@ -528,21 +702,32 @@ let libraryStarted = false;
 
 function renderUpload(s, leased) {
 	const u = s.uploads;
-	const canUpload = Boolean(s.config.site) && s.need !== "login";
+	const canUpload = Boolean(s.config.site) && !s.need && !u.stopped;
 	$("up-files").disabled = !canUpload;
 	$("up-dir").disabled = !canUpload;
 	$("library").hidden = !s.config.site;
-	if (canUpload && !libraryStarted) {
+	if (s.config.site && !s.need && !libraryStarted) {
 		libraryStarted = true;
 		void loadFolder({ keepScroll: true });
 	}
 	const sending = picked.size > 0;
-	$("up-hint").textContent = [leased ? T.upload.hintLocal : T.upload.hintCloud, sending && T.upload.keepOpen].filter(Boolean).join(" ");
+	const safe = u.total && !sending && !u.counts.waiting && !u.failed.length && !u.counts.failed;
+	const hint = s.mode === "local" ? T.ui.locked : leased ? T.upload.hintLocal : T.upload.hintCloud;
+	$("protect").hidden = s.mode !== "prefer" || !!s.need;
+	$("up-hint").classList.toggle("warning", !leased && s.mode !== "local");
+	$("upload-message").textContent = [hint, leased && s.mode === "prefer" && T.ui.fallback, sending ? T.upload.keepOpen : safe ? T.ui.safe : ""].filter(Boolean).join(" · ");
 
 	$("up-progress").hidden = !u || u.total === 0;
 	if (!u || u.total === 0) return;
 	const c = u.counts;
-	refreshAfterUpload(c.done);
+	refreshAfterUpload(c.done + (u.processed || 0));
+	$("local-progress").hidden = !u.processed && !leased;
+	const total = u.total - c.duplicate - c.failed;
+	$("processed").textContent = T.ui.processed + " " + (u.processed || 0) + " / " + total;
+	$("process-fill").style.transform = "scaleX(" + (total && u.processed ? u.processed / total : 0) + ")";
+	const sent = u.total - c.waiting - c.failed;
+	$("send-text").textContent = T.ui.sent + " " + sent + " / " + u.total;
+	$("send-fill").style.transform = "scaleX(" + sent / u.total + ")";
 	const active = c.waiting + c.staged + c.uploading;
 	const finished = c.done + c.duplicate;
 	$("up-fill").style.transform = `scaleX(${u.bytes ? Math.min(1, u.sent / u.bytes) : 0})`;
@@ -556,11 +741,12 @@ function renderUpload(s, leased) {
 	]
 		.filter(Boolean)
 		.join(" · ");
-	const alert = u.stopped === "guard tripped" ? T.upload.stoppedGuard : u.stopped === "login" ? T.upload.stoppedLogin : u.orphaned ? T.upload.orphaned(fmtNum(u.orphaned)) : "";
+	const reasons = { forbidden: T.ui.forbidden, "guard tripped": T.upload.stoppedGuard, login: T.upload.stoppedLogin, network: T.upload.network };
+	const alert = reasons[u.stopped] || (u.orphaned ? T.upload.orphaned(fmtNum(u.orphaned)) : "");
 	$("up-alert").hidden = !alert;
 	$("up-alert").textContent = alert;
 	$("up-cancel").hidden = active === 0;
-	$("up-resume").hidden = !u.stopped && u.failed.length === 0;
+	$("up-resume").hidden = s.need === "login" || (!u.stopped && u.failed.length === 0);
 	$("up-clear").hidden = active > 0;
 
 	const list = $("up-list");
@@ -674,6 +860,19 @@ window.addEventListener("beforeunload", (e) => {
 applyStatic();
 route();
 
+$("protect").onclick = async () => {
+	if (!confirm(T.ui.protect + "?\n" + T.ui.localHelp)) return;
+	$("protect").disabled = true;
+	try {
+		await post("mode", { mode: "local" });
+		await poll();
+	} catch (e) {
+		showError(e);
+	} finally {
+		$("protect").disabled = false;
+	}
+};
+
 $("toggle").onclick = () =>
 	post(current?.attached ? "detach" : "attach").then(() => {
 		showError(null);
@@ -682,18 +881,19 @@ $("toggle").onclick = () =>
 $("config").onsubmit = (e) => {
 	e.preventDefault();
 	const f = e.target.elements;
-	// 语言只存在这台电脑的浏览器里，改了就重新加载
-	if (f.lang.value !== LANG_PREF) {
-		writeLangPref(f.lang.value);
-		location.reload();
-		return;
-	}
+	const mode = !$("mode").disabled && $("mode").value !== current.mode && new URL(f.site.value).origin === new URL(current.config.site || f.site.value).origin ? $("mode").value : null;
+	const changeLanguage = f.lang.value !== LANG_PREF;
 	post("config", {
 		site: f.site.value,
 		name: f.name.value,
 		concurrency: Number(f.concurrency.value),
 		autoAttach: f.autoAttach.checked,
-	}).then(() => {
+	}).then(() => mode && post("mode", { mode })).then(() => {
+		if (changeLanguage) {
+			writeLangPref(f.lang.value);
+			location.reload();
+			return;
+		}
 		showError(null);
 		const saved = $("saved");
 		saved.hidden = false;
