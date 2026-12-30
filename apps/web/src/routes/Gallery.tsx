@@ -41,6 +41,16 @@ function useFolderLabels() {
 }
 let featureDay = daily(),
 	featureSeed = featureDay;
+function featureTile(index: number, count: number) {
+	if (count === 1) return "col-span-full row-span-3 sm:row-span-2";
+	if (index === 0) return "col-span-2 row-start-2 row-span-2 sm:row-start-1";
+	const mobile = index > 2 ? "hidden sm:block " : count === 2 ? "col-span-2 " : "";
+	if (count === 2) return mobile + "sm:col-span-3 sm:row-span-2";
+	if (count === 3 || (count === 4 && index === 3)) return mobile + "sm:col-span-3";
+	if ((count <= 5 && index % 2 === 1) || (count === 6 && index === 4)) return mobile + "sm:col-span-2";
+	return mobile;
+}
+
 function Feature() {
 	const [value, set] = useState(() => (featureDay === daily() ? featureSeed : daily()));
 	const { data, error, isFetching } = useQuery({
@@ -62,24 +72,20 @@ function Feature() {
 	if (!data.items.length) return <div className="rounded-3xl bg-surface p-12 text-center">{t.gallery.empty}</div>;
 	const useFolder = !!folder && !!group.data?.items.length;
 	const pool = (useFolder ? group.data! : data).items;
-	const items = pool.length <= 4 ? pool : Array.from({ length: 4 }, (_, i) => pool[(value + Math.floor((i * pool.length) / 4)) % pool.length]!);
+	const limit = 7;
+	const items = pool.length <= limit ? pool : Array.from({ length: limit }, (_, i) => pool[(value + Math.floor((i * pool.length) / limit)) % pool.length]!);
 	const target = useFolder ? "/folders/" + folder : "/shuffle";
 	const search = useFolder ? {} : { seed: value, mode: "balanced" };
 	return (
 		<section className="relative isolate overflow-hidden rounded-3xl bg-surface">
-			<div className="grid h-[clamp(320px,40vw,550px)] grid-cols-1 grid-rows-2 gap-1 sm:grid-cols-4">
+			<div className="grid h-[clamp(320px,40vw,550px)] grid-cols-2 grid-rows-3 gap-1 sm:grid-cols-5 sm:grid-rows-2">
 				{items.map((it, i) => (
 					<Link
 						key={it[0]}
 						to={target as "/"}
 						search={{ ...search, a: it[0] }}
 						aria-label={t.gallery.viewPhoto + " " + (i + 1)}
-						className={
-							"group min-h-0 overflow-hidden " +
-							(i === 0
-								? "row-span-2 " + (items.length === 1 ? "sm:col-span-4" : "sm:col-span-2")
-								: "hidden sm:block " + (items.length === 2 ? "row-span-2 col-span-2" : items.length === 3 || i === 3 ? "col-span-2" : ""))
-						}
+						className={"group min-h-0 overflow-hidden " + featureTile(i, items.length)}
 					>
 						<img
 							alt=""
@@ -229,7 +235,7 @@ export function Gallery() {
 			<section>
 				<h2 className={heading}>{browse}</h2>
 				<div className="columns-2 gap-2 sm:columns-3 xl:columns-5">
-					{sample.data?.items.slice(0, 20).map((it) => (
+					{sample.data?.items.slice(0, 48).map((it) => (
 						<Link
 							key={it[0]}
 							className="group mb-2 block overflow-hidden rounded-xl"
