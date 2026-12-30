@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
-nana 图片描述批处理：在主人自己的电脑上本地跑，不依赖 Docker、不改任何服务端代码。
+nana 图片描述与标签批处理：在主人自己的电脑上本地跑，不依赖 Docker。
+--tag-file 启用独立标签和安全重生成（需要服务端迁移 0050）。默认保留手写描述及已有标签。
 
 流程（和 apps/device 相同的身份与协议，只用到现有接口）：
   1. cloudflared access token 取 JWT，放在 cf-access-token 头里（唯一被允许的身份，见 apps/device/client.mjs）。
@@ -21,6 +22,8 @@ nana 图片描述批处理：在主人自己的电脑上本地跑，不依赖 Do
 import argparse
 import base64
 import io
+import hashlib
+import os
 import json
 import re
 import shutil
@@ -33,6 +36,7 @@ from pathlib import Path
 import httpx
 import ollama
 from PIL import Image
+from annotation import load_tags, annotation_schema, annotation_prompt, parse_annotation, may_replace_description
 
 def prompt_for(path: str, extra: str = None) -> str:
     """按照片所在文件夹生成提示词：文件夹名通常指示照片中的人物/主题，让描述带上这个信息。
@@ -227,17 +231,25 @@ def list_folders(nana: Nana):
     walk(None, "")
 
 
-def caption_one(nana: Nana, model: str, asset_id: str, rev: int, max_edge: int, path: str = "", extra: str = None) -> str:
+def caption_one(nana: Nana, model: str, asset_id: str, rev: int, max_edge: int, path: str = "", extra: str = None, tags=None):
     raw = nana.request("GET", f"/api/a/{asset_id}/preview?v={rev}", raw=True)
     img = Image.open(io.BytesIO(raw)).convert("RGB")
     img.thumbnail((max_edge, max_edge))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", quality=85)
-    resp = ollama.chat(model=model, messages=[{"role": "user", "content": prompt_for(path, extra), "images": [buf.getvalue()]}])
+    # Use anatomical terminology for inference and keep the user's search vocabulary in storage.
+    labels = {"逼": "外阴", "美臀": "臀部", "高跟": "高跟鞋"}
+    model_tags = [labels.get(t, t) for t in tags] if tags else tags
+    prompt = annotation_prompt(path, extra, model_tags) if tags is not None else prompt_for(path, extra)
+    kwargs = {"format": annotation_schema(model_tags), "options": {"temperature": 0}} if tags is not None else {}
+    resp = ollama.chat(model=model, messages=[{"role": "user", "content": prompt, "images": [buf.getvalue()]}], **kwargs)
     text = (resp.get("message") or {}).get("content", "").strip()
     if not text:
         raise RuntimeError("模型返回空描述")
-    return text
+    if tags is None:
+        return text
+    description, selected = parse_annotation(text, model_tags)
+    return description, [tag for tag, label in zip(tags, model_tags) if label in selected]
 
 
 def clear_captions(nana: Nana, db):
@@ -343,10 +355,30 @@ def main():
     ap.add_argument("--prompt", default=None, help="额外追加到每条提示词里的要求，例如“这个文件夹所有图片的主角都是娜娜”")
     ap.add_argument("--clear-captions", action="store_true", help="清空本机进度库里 AI 写过的描述（只清 status=captioned 的），以便换提示词后重做")
     ap.add_argument("--clear-has-description", action="store_true", help="清空进度库里 status='has_description' 的照片描述（用户确认过的那批）")
+    ap.add_argument("--tag-file", help="JSON 标签词表；启用描述重生成及标签标注模式")
+    ap.add_argument("--annotation-run", default="v1", help="标注轮次名称（更改可开启新一轮）")
+    ap.add_argument("--stage-only", action="store_true", help="只将标注暂存到本地进度库")
+    ap.add_argument("--preview-only", action="store_true", help="实际推理、打印结果，但不写服务器或标注进度；配合 --tag-file")
+    ap.add_argument("--regenerate", action="store_true", help="配合 --tag-file，忽略进度和暂存结果，重新生成并覆盖全部描述和标签")
+    ap.add_argument("--overwrite-descriptions", action="store_true", help="标注模式也覆盖手写描述（默认保留）")
     ap.add_argument("--sync", action="store_true", help="一次性把 D1 里现有描述同步进 AI Search 语义索引（只 upload 已有文本，不生成）")
     args = ap.parse_args()
 
-    site = args.site or None
+    if args.tag_file and (args.clear_captions or args.clear_has_description or args.sync or args.list_folders):
+        ap.error("--tag-file 不能与清理、同步或列出文件夹模式同时使用")
+    if (args.preview_only or args.overwrite_descriptions) and not args.tag_file:
+        ap.error("--preview-only / --overwrite-descriptions 需要 --tag-file")
+    if args.regenerate and (not args.tag_file or args.stage_only):
+        ap.error("--regenerate 需要 --tag-file，不能与 --stage-only 同时使用")
+    if args.stage_only and (not args.tag_file or args.preview_only or args.dry_run):
+        ap.error("--stage-only 需配合 --tag-file，不能同时预览或统计")
+    tags = load_tags(args.tag_file) if args.tag_file else None
+    site = args.site or os.environ.get("NANA_SITE")
+    run_key = hashlib.sha256(json.dumps(
+        ["visibility-v4", site, args.annotation_run, args.model, args.max_edge, args.prompt, tags, args.overwrite_descriptions],
+        ensure_ascii=False
+    ).encode()).hexdigest() if tags is not None else None
+
     if not site:
         ap.error("需要 --site（或设置 NANA_SITE）")
     # 本地开发走 http://localhost，不需要令牌（和设备端 DEV_HOSTS 一致）
@@ -405,7 +437,13 @@ def main():
 
     db = sqlite3.connect(args.db)
     db.execute("CREATE TABLE IF NOT EXISTS done (asset_id TEXT PRIMARY KEY, status TEXT NOT NULL, caption TEXT, ts INTEGER NOT NULL)")
+    db.execute("CREATE TABLE IF NOT EXISTS annotation_done (run_key TEXT NOT NULL, asset_id TEXT NOT NULL, PRIMARY KEY (run_key, asset_id))")
     db.commit()
+    db.execute("""CREATE TABLE IF NOT EXISTS staged_annotations (
+        run_key TEXT, asset_id TEXT, rev INTEGER, folder TEXT, result TEXT,
+        PRIMARY KEY (run_key, asset_id))""")
+    def annotated(aid):
+        return db.execute("SELECT 1 FROM annotation_done WHERE run_key = ? AND asset_id = ?", (run_key, aid)).fetchone() is not None
     is_done = lambda aid: db.execute("SELECT 1 FROM done WHERE asset_id = ?", (aid,)).fetchone() is not None
     mark = lambda aid, status, caption=None: db.execute(
         "INSERT OR REPLACE INTO done (asset_id, status, caption, ts) VALUES (?, ?, ?, ?)",
@@ -422,7 +460,7 @@ def main():
         return
 
     log = None
-    if not args.no_log and not args.dry_run:
+    if not args.stage_only and not args.no_log and not args.dry_run and not args.preview_only:
         log = open(args.log, "a", encoding="utf-8")
         print(f"结果写入 {args.log}", file=sys.stderr)
 
@@ -443,12 +481,17 @@ def main():
         print(f"只处理文件夹「{args.folder}」及其所有子文件夹", file=sys.stderr)
         src = enumerate_folder(nana, fid)
 
+    def already_processed(aid):
+        if args.regenerate:
+            return False
+        return annotated(aid) if tags is not None else is_done(aid)
+
     if args.dry_run:
         pending = 0
         for aid, kind in src:
             if kind == 1 and not args.include_videos:
                 continue
-            if is_done(aid):
+            if already_processed(aid):
                 continue
             pending += 1
         print(f"待处理 {pending} 张。", file=sys.stderr)
@@ -456,37 +499,94 @@ def main():
         return
 
     done = skipped_has_desc = skipped_video = failed = 0
+    consecutive_failures = 0
     t0 = time.time()
     for aid, kind in src:
         if kind == 1 and not args.include_videos:
             skipped_video += 1
             continue
-        if is_done(aid):
+        if not args.preview_only and already_processed(aid):
             continue
         try:
             asset = nana.request("GET", f"/api/assets/{aid}")
             if asset.get("kind") == "video" and not args.include_videos:
-                mark(aid, "video"); skipped_video += 1; continue
-            if (asset.get("description") or "").strip():
+                if tags is None: mark(aid, "video")
+                skipped_video += 1; continue
+            if tags is None and (asset.get("description") or "").strip():
                 mark(aid, "has_description"); skipped_has_desc += 1; continue
             rev = int(asset.get("derived_rev") or 0)
             path = " / ".join(f.get("name") for f in (asset.get("folder_path") or []) if f.get("name"))
-            text = caption_one(nana, args.model, aid, rev, args.max_edge, path, args.prompt)
+            if tags is not None and not args.preview_only and not args.stage_only and "tags" not in asset:
+                print("服务端尚未部署独立标签接口，中止。", file=sys.stderr)
+                if log: log.close()
+                db.close(); nana.close()
+                sys.exit(2)
+            cached = None
+            if tags is not None and not args.preview_only and not args.regenerate:
+                cached = db.execute(
+                    "SELECT result FROM staged_annotations WHERE run_key=? AND asset_id=? AND rev=? AND folder=?",
+                    (run_key, aid, rev, path),
+                ).fetchone()
+            if cached and args.stage_only:
+                continue
+            result = json.loads(cached[0]) if cached else caption_one(
+                nana, args.model, aid, rev, args.max_edge, path, args.prompt, tags
+            )
+            if args.stage_only:
+                db.execute("INSERT OR REPLACE INTO staged_annotations VALUES (?, ?, ?, ?, ?)",
+                           (run_key, aid, rev, path, json.dumps(result, ensure_ascii=False)))
+                db.commit()
+                done += 1
+                consecutive_failures = 0
+                if done % 10 == 0:
+                    print(f"已暂存 {done} 张", file=sys.stderr)
+                if args.limit and done >= args.limit:
+                    break
+                continue
+            if tags is not None:
+                text, selected = result
+                current = asset.get("description")
+                previous = db.execute("SELECT caption FROM done WHERE asset_id = ? AND status = 'captioned'", (aid,)).fetchone()
+                replace = args.regenerate or may_replace_description(current, previous[0] if previous else None, args.overwrite_descriptions)
+                existing = asset.get("tags", [])
+                merged = selected if args.regenerate else list(dict.fromkeys(existing + selected))
+                if len(merged) > 100:
+                    raise ValueError("现有标签与新标签合并后超过 100 个")
+                payload = {"tags": merged, "expectedTags": existing, "expectedDescription": current}
+                if replace:
+                    payload["description"] = text
+                if args.preview_only:
+                    print(json.dumps({"id": aid, "description": text, "tags": selected, "replace_description": replace}, ensure_ascii=False), flush=True)
+                    done += 1
+                    consecutive_failures = 0
+                    if args.limit and done >= args.limit:
+                        break
+                    continue
+            else:
+                text = result
+                payload = {"description": text, "expectedDescription": asset.get("description")}
+            # Write the new metadata in one conditional request; do not clear the old description first.
             try:
-                nana.request("PATCH", f"/api/assets/{aid}", body={"description": text, "expectedDescription": asset.get("description")})
+                nana.request("PATCH", f"/api/assets/{aid}", body=payload)
             except ApiError as e:
                 if e.status != 409:
                     raise
                 skipped_has_desc += 1
                 continue
-            mark(aid, "captioned", text)
+            if tags is None or replace:
+                mark(aid, "captioned", text)
+            if tags is not None:
+                db.execute("DELETE FROM staged_annotations WHERE run_key=? AND asset_id=?", (run_key, aid))
+                db.execute("INSERT OR IGNORE INTO annotation_done VALUES (?, ?)", (run_key, aid))
+                db.commit()
             done += 1
+            consecutive_failures = 0
             # 每张改完立刻可见：控制台一行“文件名 + 描述”，结果文件一行 JSON。
             name = asset.get("file_name") or aid
             line = " ".join(text.split())  # 折成一行，方便看/查
-            print(f"{name}\t{line}", flush=True)
+            print(f"{name}\t{line}" + ("\t" + ", ".join(selected) if tags is not None else ""), flush=True)
             if log:
-                log.write(json.dumps({"id": aid, "file": name, "caption": text}, ensure_ascii=False) + "\n")
+                log.write(json.dumps({"id": aid, "file": name, "caption": text, **({"tags": selected, "description_replaced": replace} if tags is not None else {})}, ensure_ascii=False) + "\n")
                 if done % 20 == 0:
                     log.flush()
         except (AuthError,) as e:
@@ -497,7 +597,11 @@ def main():
             sys.exit(2)
         except Exception as e:
             failed += 1
+            consecutive_failures += 1
             print(f"失败 {aid}: {str(e)[:300]}", file=sys.stderr)
+            if tags is not None and consecutive_failures >= 10:
+                print("连续 10 张标注失败，停止本轮。检查模型、接口或词表后再续跑。", file=sys.stderr)
+                break
 
         if done % 10 == 0 and done > 0:
             el = time.time() - t0
@@ -516,7 +620,7 @@ def main():
     if log:
         log.flush(); log.close()
     print(
-        f"完成。写回 {done} 张，跳过已有描述 {skipped_has_desc} 张，跳过视频 {skipped_video} 张，失败 {failed} 张。"
+        f"完成。{'预览' if args.preview_only else '暂存' if args.stage_only else '写回'} {done} 张，跳过已有描述 {skipped_has_desc} 张，跳过视频 {skipped_video} 张，失败 {failed} 张。"
         f"总耗时 {time.time() - t0:.0f} 秒。",
         file=sys.stderr,
     )

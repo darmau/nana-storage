@@ -788,11 +788,17 @@ export const LOCK_TIME = 1;
 export const LOCK_LOCATION = 2;
 export const LOCK_DESCRIPTION = 4;
 
+const TagName = z.string().trim().min(1).max(64);
+const TagList = z.array(TagName).max(100);
+const canonicalTags = (tags: string[]) => JSON.stringify([...new Set(tags)].sort());
+
 const EditBody = z
 	.object({
 		takenAt: TakenAt.optional(),
 		location: LatLon.nullable().optional(),
 		expectedDescription: z.string().max(2000).nullable().optional(),
+		tags: TagList.optional(),
+		expectedTags: TagList.optional(),
 		description: z.string().max(2000).nullable().optional(),
 		rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(),
 		/** 裁切框（相对于旋转之后的整张图，见 shared 的 CropBox），null 去掉裁切。和 rotation 一起提交时按新的角度理解。 */
@@ -866,6 +872,11 @@ library.patch("/assets/:id", async (c) => {
 		lock |= LOCK_DESCRIPTION;
 	}
 
+	if (body.tags !== undefined) {
+		sets.push("tags_json = ?");
+		binds.push(canonicalTags(body.tags));
+	}
+
 	// 旋转、裁切和打码都只重新生成缩略图和预览（rotate 任务），版本号 +1
 	let rotate = false;
 	const oldCrop = cropOf(asset);
@@ -909,14 +920,15 @@ library.patch("/assets/:id", async (c) => {
 	binds.push(lock, Date.now());
 
 	const expected = body.expectedDescription;
-	const condition = expected === undefined ? "" : " AND description IS ?";
+	const condition = (expected === undefined ? "" : " AND description IS ?")
+		+ (body.expectedTags === undefined ? "" : " AND tags_json = ?");
 	const stmts = [env.DB.prepare(`UPDATE assets SET ${sets.join(", ")} WHERE id = ?${condition} RETURNING id`)
-		.bind(...binds, id, ...(expected === undefined ? [] : [expected]))];
+		.bind(...binds, id, ...(expected === undefined ? [] : [expected]), ...(body.expectedTags === undefined ? [] : [canonicalTags(body.expectedTags)]))];
 	if (description !== undefined) {
-		stmts.push(updateSearchDescription(env, id, description ?? "", expected !== undefined));
+		stmts.push(updateSearchDescription(env, id, description ?? "", expected !== undefined || body.expectedTags !== undefined));
 	}
 	const [updated] = await env.DB.batch(stmts);
-	if (!updated!.results.length) return c.json({ error: "description changed" }, 409);
+	if (!updated!.results.length) return c.json({ error: body.expectedTags === undefined ? "description changed" : "metadata changed" }, 409);
 	// 描述变化后同步进 AI Search（写/改 → upload，清空 → delete）。失败只记日志，不影响写描述。
 	if (description !== undefined) {
 		await syncDesc(env, id, description);
@@ -938,6 +950,7 @@ library.patch("/assets/:id", async (c) => {
 
 const SearchQuery = z.object({
 	q: z.string().trim().max(200).optional(),
+	tag: TagName.optional(),
 	from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 	to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 	kind: z.enum(["photo", "video", "live"]).optional(),
@@ -962,6 +975,16 @@ library.get("/search", async (c) => {
 		const source = searchSource(p.q);
 		from = `${source.sql} CROSS JOIN assets a ON a.id = s.asset_id`;
 		binds.push(...source.binds);
+	}
+	if (p.tag) {
+		if (p.q) {
+			where.push("EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id AND t.tag = ?)");
+			binds.push(p.tag);
+		} else {
+			from = "asset_tags t CROSS JOIN assets a ON a.id = t.asset_id";
+			where.push("t.tag = ?");
+			binds.push(p.tag);
+		}
 	}
 	if (p.from) {
 		where.push("a.local_day >= ?");

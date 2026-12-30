@@ -118,6 +118,7 @@ export function InfoPanel({ asset, onClose, onMoved }: { asset: AssetDetail; onC
 
 			<DescriptionField key={asset.id} initial={asset.description ?? ""} onSave={(d) => save({ description: d })} />
 
+			<TagsField key={`tags-${asset.id}`} tags={asset.tags ?? []} saving={saving} onSave={(tags) => save({ tags, expectedTags: asset.tags ?? [] })} />
 			<PeopleStrip assetId={asset.id} />
 
 			<h3 className="mb-1 mt-6 text-xs font-semibold text-muted">{t.info.details}</h3>
@@ -459,5 +460,31 @@ function LocationEditor({
 				</Suspense>
 			)}
 		</dd>
+	);
+}
+
+/** Independent photo tags. Clicking a tag opens the exact-match search. */
+function TagsField({ tags, saving, onSave }: { tags: string[]; saving: boolean; onSave: (tags: string[]) => void }) {
+	const [draft, setDraft] = useState("");
+	return (
+		<section className="mt-4 space-y-2">
+			<h3 className="text-xs font-semibold text-muted">{t.info.tags}</h3>
+			<div className="flex flex-wrap gap-1.5">
+				{tags.map((tag) => <span key={tag} className="inline-flex items-center gap-1 rounded-full border border-border px-2.5 py-1 text-xs">
+					<Link to="/search" search={{ tag }} className="hover:text-accent">#{tag}</Link>
+					<button type="button" disabled={saving} aria-label={`${t.info.removeTag}: ${tag}`} onClick={() => onSave(tags.filter((x) => x !== tag))}><IconClose size={12} /></button>
+				</span>)}
+			</div>
+			<form className="flex items-center gap-2" onSubmit={(e) => {
+				e.preventDefault();
+				const value = draft.trim();
+				if (!value || tags.includes(value) || tags.length >= 100 || saving) return;
+				onSave([...tags, value]);
+				setDraft("");
+			}}>
+				<input className="field min-w-0 flex-1 bg-bg text-sm" maxLength={64} placeholder={t.info.addTag} value={draft} onChange={(e) => setDraft(e.target.value)} />
+				<button type="submit" className={small} disabled={saving || !draft.trim() || tags.length >= 100}>{t.info.add}</button>
+			</form>
+		</section>
 	);
 }

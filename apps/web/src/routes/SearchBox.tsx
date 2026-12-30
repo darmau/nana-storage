@@ -4,9 +4,10 @@ import { t } from "../i18n";
 import { IconClose, IconSearch } from "../ui/icons";
 
 /** 探索页的地址参数：搜索词（?q=，顶栏的搜索框也写这里）和查看器打开的照片（?a=） */
-export const exploreSearch = (s: Record<string, unknown>): { a?: string; q?: string } => ({
+export const exploreSearch = (s: Record<string, unknown>): { a?: string; q?: string; tag?: string } => ({
 	a: typeof s.a === "string" && /^[0-9A-Z]{26}$/.test(s.a) ? s.a : undefined,
 	q: typeof s.q === "string" && s.q ? s.q.slice(0, 200) : undefined,
+	tag: typeof s.tag === "string" && s.tag.trim() ? s.tag.trim().slice(0, 64) : undefined,
 });
 
 /** 搜索词：顶栏（桌面）和探索页（手机）的输入框共用，都写进 /search 的 ?q=。 */

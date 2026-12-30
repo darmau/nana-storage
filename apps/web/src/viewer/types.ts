@@ -20,6 +20,7 @@ export interface AssetDetail {
 	camera: string | null;
 	lens: string | null;
 	description: string | null;
+	tags?: string[];
 	favorite: number;
 	derived_rev: number;
 	rotation: number;

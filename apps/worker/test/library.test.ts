@@ -422,6 +422,23 @@ describe("favorites, trash and batch", () => {
 		).toBe("manual");
 	});
 
+	it("stores tags independently, searches exact matches and protects metadata from concurrent updates", async () => {
+		await seed(1);
+		await seed(2);
+		await seed(3, { deleted: 1 });
+		const path = "/assets/" + id(1);
+		expect((await call("PATCH", path, { description: "公园", tags: ["棉袜", " 棉袜 ", "袜"] })).status).toBe(200);
+		expect((await call("GET", path)).json).toMatchObject({ description: "公园", tags: ["棉袜", "袜"] });
+		expect((await call("PATCH", "/assets/" + id(2), { tags: ["白棉袜"] })).status).toBe(200);
+		expect((await call("PATCH", "/assets/" + id(3), { tags: ["棉袜"] })).status).toBe(200);
+		expect((await call("GET", "/search?tag=" + encodeURIComponent("棉袜"))).json.items.map((item: string[]) => item[0])).toEqual([id(1)]);
+		expect((await call("PATCH", path, { description: "旧描述", tags: [], expectedTags: [] })).status).toBe(409);
+		expect((await call("GET", path)).json).toMatchObject({ description: "公园", tags: ["棉袜", "袜"] });
+		expect((await call("PATCH", path, { tags: [], expectedTags: ["袜", "棉袜"] })).status).toBe(200);
+		expect((await call("GET", path)).json).toMatchObject({ description: "公园", tags: [] });
+		expect((await call("GET", "/search?tag=" + encodeURIComponent("棉袜"))).json.items).toEqual([]);
+	});
+
 	it("empties the trash", async () => {
 		await seed(1, { deleted: Date.now() });
 		await seed(2, { deleted: Date.now() });

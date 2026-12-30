@@ -110,8 +110,10 @@ api.get("/assets/:id", async (c) => {
 	]);
 	const asset = assetRes!.results[0];
 	if (!asset) return c.json({ error: "not found" }, 404);
+	const { tags_json, ...detail } = asset;
 	return c.json({
-		...asset,
+		...detail,
+		tags: JSON.parse(String(tags_json ?? "[]")),
 		files: filesRes!.results,
 		jobs_active: (activeRes!.results[0]?.n as number | undefined) ?? 0,
 		folder_path: pathRes!.results,

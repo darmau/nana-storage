@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { Link, useSearch } from "@tanstack/react-router";
+import { Link, useNavigate, useSearch } from "@tanstack/react-router";
 import { useEffect, useMemo, useState } from "react";
 import { ASSET_TYPES, type AssetType } from "@nana/shared";
 import { t } from "../i18n";
@@ -28,7 +28,8 @@ const kindValue = (type: AssetType) => (MEDIA_KINDS.has(type) ? type : `t:${type
  */
 export function SearchPage() {
 	useDocumentTitle(t.nav.explore);
-	const { q } = useSearch({ strict: false }) as { q?: string };
+	const { q, tag } = useSearch({ strict: false }) as { q?: string; tag?: string };
+	const navigate = useNavigate();
 	const [debouncedQ, setDebouncedQ] = useState(q?.trim() ?? "");
 	const [from, setFrom] = useState("");
 	const [to, setTo] = useState("");
@@ -50,6 +51,7 @@ export function SearchPage() {
 	const qs = useMemo(() => {
 		const p = new URLSearchParams();
 		if (debouncedQ) p.set("q", debouncedQ);
+		if (tag) p.set("tag", tag);
 		if (from) p.set("from", from);
 		if (to) p.set("to", to);
 		// 照片类型的值带 "t:" 前缀，和媒体类型区分
@@ -58,16 +60,16 @@ export function SearchPage() {
 		if (camera) p.set("camera", camera);
 		if (favorite) p.set("favorite", "1");
 		return p.toString();
-	}, [debouncedQ, from, to, kind, camera, favorite]);
+	}, [debouncedQ, from, to, kind, camera, favorite, tag]);
 
 	// 语义搜索：按含义匹配描述（AI Search），只吃搜索词，不带日期/类型/相机/收藏筛选。
-	const fuzzyActive = fuzzy && !!debouncedQ;
+	const fuzzyActive = fuzzy && !!debouncedQ && !tag;
 	const source = fuzzyActive
 		? { key: ["search", "semantic", debouncedQ], path: `/search/semantic?q=${encodeURIComponent(debouncedQ)}` }
 		: { key: ["search", qs], path: `/search?${qs}` };
 	const showResults = fuzzyActive || !!qs;
 
-	const active = !!(from || to || kind || camera || favorite);
+	const active = !!(from || to || kind || camera || favorite || tag);
 	return (
 		<div className="space-y-6">
 			<div className="space-y-3 pt-1">
@@ -76,16 +78,26 @@ export function SearchPage() {
 				<div className="flex flex-wrap items-center gap-2 text-sm">
 					<button
 						type="button"
-						className={`${field} ${fuzzy ? "!border-transparent !bg-fg !text-bg" : ""}`}
+						className={`${field} ${fuzzy && !tag ? "!border-transparent !bg-fg !text-bg" : ""}`}
+						disabled={!!tag}
 						onClick={() => setFuzzy(!fuzzy)}
 						title={t.search.fuzzyHint}
 					>
 						{t.search.fuzzy}
 					</button>
 				</div>
-				{!fuzzy && (
+				{(!fuzzy || tag) && (
 					<div className="flex flex-wrap items-center gap-2 text-sm">
-						<label className={`${field} flex items-center gap-1.5 focus-within:border-fg/40`}>
+						<form className={`${field} flex items-center gap-1.5`} onSubmit={(e) => {
+						e.preventDefault();
+						const value = String(new FormData(e.currentTarget).get("tag") ?? "").trim();
+						void navigate({ to: "/search", search: (prev: Record<string, unknown>) => ({ ...prev, tag: value || undefined, a: undefined }) });
+						setFuzzy(false);
+					}}>
+						<input key={tag ?? ""} name="tag" defaultValue={tag ?? ""} maxLength={64} className="w-24 bg-transparent outline-none" placeholder={t.search.tag} aria-label={t.search.tag} />
+						<button type="submit" className="text-accent" aria-label={t.search.tag}><span aria-hidden="true">#</span></button>
+					</form>
+					<label className={`${field} flex items-center gap-1.5 focus-within:border-fg/40`}>
 							<span className="text-muted">{t.search.from}</span>
 						<input type="date" className="bg-transparent text-fg outline-none" value={from} onChange={(e) => setFrom(e.target.value)} />
 					</label>
@@ -129,6 +141,7 @@ export function SearchPage() {
 								setKind("");
 								setCamera("");
 								setFavorite(false);
+								void navigate({ to: "/search", search: (prev: Record<string, unknown>) => ({ ...prev, tag: undefined, a: undefined }) });
 							}}
 						>
 							{t.search.clearFilters}
