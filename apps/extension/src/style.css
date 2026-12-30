@@ -14,12 +14,12 @@ h1 { margin: 0; font-size: 19px; letter-spacing: -0.02em; }
 header p { margin: 3px 0 0; color: #73766f; font-size: 12px; }
 label { display: block; margin: 16px 0 7px; font-size: 13px; font-weight: 600; }
 .row { display: flex; gap: 8px; }
-input, select, button { font: inherit; }
-input, select {
+input, button { font: inherit; }
+input {
 	width: 100%; min-width: 0; height: 38px; border: 1px solid #d7d9d2; border-radius: 9px;
 	background: #fff; color: inherit; padding: 0 10px; outline: none;
 }
-input:focus, select:focus { border-color: #687b45; box-shadow: 0 0 0 3px rgb(104 123 69 / 14%); }
+input:focus { border-color: #687b45; box-shadow: 0 0 0 3px rgb(104 123 69 / 14%); }
 button {
 	height: 38px; border: 0; border-radius: 9px; padding: 0 15px; background: #596d39;
 	color: #fff; font-weight: 600; cursor: pointer; white-space: nowrap;

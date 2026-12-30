@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { folderListFromResponse, folderOptions, normalizeSiteOrigin, targetUrl } from "./lib";
+import { folderListFromResponse, folderMenu, folderOptions, normalizeSiteOrigin, targetUrl } from "./lib";
 
 describe("extension settings", () => {
 	it("normalizes the Nana site to an http(s) origin", () => {
@@ -39,4 +39,21 @@ describe("extension settings", () => {
 			"https://photos.example.com/folders/root",
 		);
 	});
+});
+
+it("offers root, intermediate folders and leaves in parent-first order", () => {
+	expect(folderMenu([
+		{ id: "c", parent_id: "b", name: "东京" },
+		{ id: "a", parent_id: null, name: "旅行" },
+		{ id: "b", parent_id: "a", name: "日本" },
+		{ id: "d", parent_id: "d", name: "循环" },
+		{ id: "e", parent_id: "missing", name: "孤立" },
+	])).toEqual([
+		{ id: "save:", parentId: "choose", title: "保存到根目录" },
+		{ id: "branch:a", parentId: "choose", title: "旅行" },
+		{ id: "save:a", parentId: "branch:a", title: "保存到此文件夹" },
+		{ id: "branch:b", parentId: "branch:a", title: "日本" },
+		{ id: "save:b", parentId: "branch:b", title: "保存到此文件夹" },
+		{ id: "save:c", parentId: "branch:b", title: "东京" },
+	]);
 });

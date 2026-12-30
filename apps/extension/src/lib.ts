@@ -65,3 +65,28 @@ export function targetUrl(settings: Settings): string | null {
 	const path = settings.folderId ? `/folders/${settings.folderId}` : "/folders/root";
 	return new URL(path, settings.siteOrigin).href;
 }
+
+export function folderMenu(folders: Folder[]) {
+	const children = new Map<string | null, Folder[]>();
+	for (const folder of folders) {
+		const siblings = children.get(folder.parent_id) ?? [];
+		siblings.push(folder);
+		children.set(folder.parent_id, siblings);
+	}
+	const items = [{ id: "save:", parentId: "choose", title: "保存到根目录" }];
+	function append(parent: string | null, parentId: string) {
+		const siblings = children.get(parent) ?? [];
+		for (const { id, name } of siblings.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"))) {
+			if (children.has(id)) {
+				const branch = "branch:" + id;
+				items.push({ id: branch, parentId, title: name });
+				items.push({ id: "save:" + id, parentId: branch, title: "保存到此文件夹" });
+				append(id, branch);
+			} else {
+				items.push({ id: "save:" + id, parentId, title: name });
+			}
+		}
+	}
+	append(null, "choose");
+	return items;
+}

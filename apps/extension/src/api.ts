@@ -1,3 +1,5 @@
+import { folderListFromResponse } from "./lib";
+
 export class NanaError extends Error {
 	constructor(
 		readonly status: number,
@@ -32,4 +34,8 @@ export async function jsonResponse<T>(response: Response): Promise<T> {
 		throw new NanaError(response.status, code);
 	}
 	return body as T;
+}
+
+export async function fetchFolders(origin: string) {
+	return folderListFromResponse(await jsonResponse(await nanaFetch(origin, "/folders")));
 }
