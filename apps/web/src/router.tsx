@@ -1,5 +1,7 @@
+import { PrivacyCurtain } from "./ui/PrivacyCurtain";
+import { Pins } from "./routes/GalleryState";
 import { useQueryClient } from "@tanstack/react-query";
-import { Link, Outlet, createRootRoute, createRoute, createRouter, useNavigate, useRouterState } from "@tanstack/react-router";
+import { Link, redirect, Outlet, createRootRoute, createRoute, createRouter, useNavigate, useRouterState } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { t } from "./i18n";
 import { ContextMenuHost, openMenuAt } from "./ui/ContextMenu";
@@ -29,7 +31,9 @@ import {
 	IconChart,
 	IconChevronRight,
 	IconClock,
-	IconCompass,
+	IconShuffle,
+	IconSearch,
+	IconHome,
 	IconFolder,
 	IconHeart,
 	IconKaleidoscope,
@@ -46,7 +50,10 @@ import {
 	IconUpload,
 } from "./ui/icons";
 
-// 首页只保留时间线；其余路由首次进入时加载，避免设置、整理、人物等代码阻塞首屏。
+const Gallery = lazy(() => import("./routes/Gallery").then((m) => ({ default: m.Gallery })));
+const Shuffle = lazy(() => import("./routes/Gallery").then((m) => ({ default: m.Shuffle })));
+const BatchPage = lazy(() => import("./routes/Gallery").then((m) => ({ default: m.BatchPage })));
+const PortraitPage = lazy(() => import("./routes/Gallery").then((m) => ({ default: m.PortraitPage })));
 const BurstPage = lazy(() => import("./routes/BurstPage").then((m) => ({ default: m.BurstPage })));
 const LibraryHome = lazy(() => import("./routes/LibraryHome").then((m) => ({ default: m.LibraryHome })));
 const SearchPage = lazy(() => import("./routes/SearchPage").then((m) => ({ default: m.SearchPage })));
@@ -73,25 +80,16 @@ const SettingsLayout = lazy(() => import("./routes/settings/SettingsLayout").the
 const SettingsOverview = lazy(() => import("./routes/settings/SettingsOverview").then((m) => ({ default: m.SettingsOverview })));
 const StacksPage = lazy(() => import("./routes/settings/StacksPage").then((m) => ({ default: m.StacksPage })));
 
-/**
- * 资料库下的页面：移动端底部的“资料库”标签在这些页面上都算选中（相册、文件夹有自己的标签）。
- * 整理（重复照片、相似照片、原图压缩）在移动端没有自己的标签，入口平铺在资料库首页，所以也算在这里。
- */
-const LIBRARY_PATHS = ["/library", "/recent", "/favorites", "/archive", "/trash", "/organize", "/duplicates", "/compress", "/quality"];
-/** 探索下的页面：移动端底部的“探索”标签在这些页面上也算选中（地图在移动端从探索页进入） */
-const EXPLORE_PATHS = ["/search", "/people", "/smart-sets", "/map", "/stats"];
 const under = (pathname: string, p: string) => pathname === p || pathname.startsWith(`${p}/`);
 
 /**
  * 外壳：
  *  - 桌面（md 以上）：顶栏（搜索框、上传、设置）+ 左侧固定侧边栏，内容随窗口滚动（时间线的虚拟化依赖窗口滚动）。
- *  - 移动端：精简顶栏 + 底部五个标签（照片 / 相册 / 探索 / 文件夹 / 资料库）。
+ *  - 移动端：精简顶栏 + 底部五个标签（首页 / 人物 / 随机 / 文件夹 / 喜欢）。
  * 尺寸都来自 styles.css 里的 --header-h / --sidebar-w / --tabbar-h，地图页、拖动条、操作栏按这些变量避让。
  */
 function Layout() {
 	const pathname = useRouterState({ select: (s) => s.location.pathname });
-	const inLibrary = LIBRARY_PATHS.some((p) => under(pathname, p));
-	const inExplore = EXPLORE_PATHS.some((p) => under(pathname, p));
 	// “上传”弹出两项菜单，直接打开系统的选择器：在某个文件夹里传到这个文件夹，其他页面传到根目录
 	const uploadTarget = useUploadTarget();
 	const qc = useQueryClient();
@@ -119,13 +117,23 @@ function Layout() {
 	return (
 		<div className="min-h-dvh">
 			<header className="sticky top-0 z-30 flex [view-transition-name:app-header] h-[var(--header-h)] select-none items-center gap-3 border-b border-border bg-bg/90 pl-[max(0.75rem,var(--safe-left))] pr-[max(0.75rem,var(--safe-right))] pt-[var(--safe-top)] backdrop-blur md:pl-[max(1rem,var(--safe-left))] md:pr-[max(1rem,var(--safe-right))]">
-				<Link to="/" className="flex shrink-0 items-center gap-2.5 rounded-lg md:w-[calc(var(--sidebar-w)-var(--safe-left)-1rem)] md:pl-2" aria-label={t.nav.home(t.app.name)}>
+				<Link
+					to="/"
+					className="flex shrink-0 items-center gap-2.5 rounded-lg md:w-[calc(var(--sidebar-w)-var(--safe-left)-1rem)] md:pl-2"
+					aria-label={t.nav.home(t.app.name)}
+				>
 					<IconLogo />
 					<span className="text-lg font-bold tracking-wide">{t.app.name}</span>
 				</Link>
 				{/* 唯一的搜索框（桌面）：输入就跳到探索页显示结果；手机顶栏放不下，搜索框在探索页里 */}
 				<SearchBox className="hidden h-11 max-w-2xl flex-1 md:flex" />
 				<div className="ml-auto flex items-center gap-1">
+					<Link to="/search" className="icon-btn md:hidden" aria-label={t.nav.explore}>
+						<IconSearch />
+					</Link>
+					<Link to="/library" className="icon-btn md:hidden" aria-label={t.nav.library}>
+						<IconLibrary />
+					</Link>
 					{kaleidoscopeSource && (
 						<button
 							type="button"
@@ -160,6 +168,7 @@ function Layout() {
 			</header>
 
 			{kaleidoscope && <Kaleidoscope source={kaleidoscope} onClose={() => setKaleidoscope(null)} />}
+			<PrivacyCurtain />
 			<ConnectionBanner />
 			<GuardBanner />
 			<UploadWatcher />
@@ -175,8 +184,11 @@ function Layout() {
 				aria-label={t.nav.main}
 				className="fixed bottom-0 left-0 top-[var(--header-h)] z-20 hidden [view-transition-name:app-sidebar] w-[var(--sidebar-w)] select-none flex-col gap-0.5 overflow-y-auto overscroll-contain pb-[max(1.5rem,var(--safe-bottom))] pl-[calc(0.5rem+var(--safe-left))] pr-2 pt-3 md:flex"
 			>
-				<SideLink to="/" icon={<IconPhotos />} exact>
-					{t.nav.photos}
+				<SideLink to="/" icon={<IconHome />} exact>
+					{t.gallery.home}
+				</SideLink>
+				<SideLink to="/people" forceActive={pathname.startsWith("/portraits/")} icon={<IconPeople />}>
+					{t.people.title}
 				</SideLink>
 				<SideLink to="/albums" icon={<IconAlbum />}>
 					{t.albums.title}
@@ -188,11 +200,22 @@ function Layout() {
 				<SideLink to="/recent" icon={<IconClock />}>
 					{t.recent.title}
 				</SideLink>
+				<SideLink to="/shuffle" icon={<IconShuffle />}>
+					{t.gallery.shuffle}
+				</SideLink>
+				<SideLink to="/photos" icon={<IconPhotos />}>
+					{t.gallery.allPhotos}
+				</SideLink>
+				<Pins />
 				<SideLink to="/archive" icon={<IconArchive />}>
 					{t.archive.title}
 				</SideLink>
 				{/* 整理：重复照片、原图压缩、细节不足都在这一页里，进入其中一个时这一项也算选中 */}
-				<SideLink to="/organize" icon={<IconOrganize />} forceActive={["/organize", "/duplicates", "/compress", "/quality"].some((p) => under(pathname, p))}>
+				<SideLink
+					to="/organize"
+					icon={<IconOrganize />}
+					forceActive={["/organize", "/duplicates", "/compress", "/quality"].some((p) => under(pathname, p))}
+				>
 					{t.organize.title}
 				</SideLink>
 				{/* 小标题本身就是探索页的入口（搜索结果也在那里） */}
@@ -205,9 +228,7 @@ function Layout() {
 					{t.nav.explore}
 					<IconChevronRight size={14} />
 				</Link>
-				<SideLink to="/people" icon={<IconPeople />}>
-					{t.people.title}
-				</SideLink>
+
 				<SideLink to="/smart-sets" icon={<IconSimilar />}>
 					{t.topics.title}
 				</SideLink>
@@ -234,28 +255,27 @@ function Layout() {
 				aria-label={t.nav.tabbar}
 				className="fixed inset-x-0 bottom-0 z-30 flex h-[var(--tabbar-h)] [view-transition-name:app-tabbar] select-none items-stretch border-t border-border bg-card/95 pb-[var(--safe-bottom)] pl-[max(0.25rem,var(--safe-left))] pr-[max(0.25rem,var(--safe-right))] backdrop-blur md:hidden"
 			>
-				<Tab to="/" icon={<IconPhotos />} exact>
-					{t.nav.photos}
+				<Tab to="/" icon={<IconHome />} exact>
+					{t.gallery.home}
 				</Tab>
-				<Tab to="/albums" icon={<IconAlbum />}>
-					{t.albums.title}
+				<Tab to="/people" icon={<IconPeople />} forceActive={pathname.startsWith("/portraits/")}>
+					{t.people.title}
 				</Tab>
-				<Tab to="/search" icon={<IconCompass />} forceActive={inExplore}>
-					{t.nav.explore}
+				<Tab to="/shuffle" icon={<IconShuffle />}>
+					{t.gallery.random}
 				</Tab>
 				<Tab to="/folders/$folderId" params={{ folderId: "root" }} icon={<IconFolder />} forceActive={pathname.startsWith("/folders/")}>
 					{t.folders.title}
 				</Tab>
-				<Tab to="/library" icon={<IconLibrary />} forceActive={inLibrary}>
-					{t.nav.library}
+				<Tab to="/favorites" icon={<IconHeart />}>
+					{t.favorites.title}
 				</Tab>
 			</nav>
 		</div>
 	);
 }
 
-const sideClass =
-	"flex min-h-11 items-center gap-3.5 rounded-full px-4 text-sm font-medium text-fg/80 transition hover:bg-surface hover:text-fg";
+const sideClass = "flex min-h-11 items-center gap-3.5 rounded-full px-4 text-sm font-medium text-fg/80 transition hover:bg-surface hover:text-fg";
 const sideActive = { className: "!bg-accent-soft !text-accent-ink font-semibold" };
 
 function SideLink({
@@ -265,7 +285,20 @@ function SideLink({
 	forceActive,
 	children,
 }: {
-	to: "/" | "/map" | "/stats" | "/people" | "/smart-sets" | "/albums" | "/favorites" | "/recent" | "/archive" | "/organize" | "/trash";
+	to:
+		| "/"
+		| "/photos"
+		| "/people"
+		| "/shuffle"
+		| "/favorites"
+		| "/map"
+		| "/stats"
+		| "/smart-sets"
+		| "/albums"
+		| "/recent"
+		| "/archive"
+		| "/organize"
+		| "/trash";
 	icon: React.ReactNode;
 	exact?: boolean;
 	forceActive?: boolean;
@@ -292,7 +325,7 @@ function Tab({
 	forceActive,
 	children,
 }: {
-	to: "/" | "/albums" | "/search" | "/folders/$folderId" | "/library";
+	to: "/" | "/photos" | "/people" | "/shuffle" | "/favorites" | "/albums" | "/search" | "/folders/$folderId" | "/library";
 	params?: { folderId: string };
 	icon: React.ReactNode;
 	exact?: boolean;
@@ -311,12 +344,17 @@ function Tab({
 				e.preventDefault();
 				window.scrollTo({ top: 0, behavior: window.scrollY > window.innerHeight * 3 ? "instant" : "smooth" });
 			}}
-			className="flex flex-1 flex-col items-center justify-center gap-1 text-fg/75">
+			className="flex flex-1 flex-col items-center justify-center gap-1 text-fg/75"
+		>
 			{({ isActive }: { isActive: boolean }) => {
 				const on = isActive || forceActive;
 				return (
 					<>
-						<span className={`flex h-8 w-full max-w-16 items-center justify-center rounded-full transition ${on ? "tab-pill-in bg-accent-soft text-accent-ink" : ""}`}>{icon}</span>
+						<span
+							className={`flex h-8 w-full max-w-16 items-center justify-center rounded-full transition ${on ? "tab-pill-in bg-accent-soft text-accent-ink" : ""}`}
+						>
+							{icon}
+						</span>
 						<span className={`text-xs ${on ? "font-bold text-fg" : "font-medium"}`}>{children}</span>
 					</>
 				);
@@ -348,7 +386,38 @@ const settingsTree = settingsRoute.addChildren([
 	createRoute({ getParentRoute: () => settingsRoute, path: "/stacks", component: StacksPage }),
 ]);
 const routeTree = rootRoute.addChildren([
-	createRoute({ getParentRoute: () => rootRoute, path: "/", component: TimelinePage, validateSearch: validateTimelineSearch }),
+	createRoute({
+		getParentRoute: () => rootRoute,
+		path: "/",
+		component: Gallery,
+		validateSearch: validateTimelineSearch,
+		beforeLoad: ({ search }) => {
+			if (search.a || search.m) throw redirect({ to: "/photos", search, replace: true });
+		},
+	}),
+	createRoute({
+		getParentRoute: () => rootRoute,
+		path: "/shuffle",
+		component: Shuffle,
+		validateSearch: (s: Record<string, unknown>): { a?: string; seed?: number; mode?: string } => ({
+			...viewerSearch(s),
+			seed: typeof s.seed === "number" ? s.seed : undefined,
+			mode: typeof s.mode === "string" ? s.mode : undefined,
+		}),
+	}),
+	createRoute({
+		getParentRoute: () => rootRoute,
+		path: "/batch",
+		component: BatchPage,
+		validateSearch: (s: Record<string, unknown>): { a?: string; folder?: string; since?: number; until?: number } => ({
+			...viewerSearch(s),
+			folder: typeof s.folder === "string" ? s.folder : "",
+			since: Number(s.since),
+			until: Number(s.until),
+		}),
+	}),
+	createRoute({ getParentRoute: () => rootRoute, path: "/portraits/$id", component: PortraitPage, validateSearch: viewerSearch }),
+	createRoute({ getParentRoute: () => rootRoute, path: "/photos", component: TimelinePage, validateSearch: validateTimelineSearch }),
 	createRoute({ getParentRoute: () => rootRoute, path: "/library", component: LibraryHome }),
 	createRoute({ getParentRoute: () => rootRoute, path: "/folders/$folderId", component: FoldersPage, validateSearch: folderSearch }),
 	createRoute({ getParentRoute: () => rootRoute, path: "/albums", component: AlbumsPage }),

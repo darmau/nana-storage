@@ -22,7 +22,7 @@ export function useKaleidoscopeSource(): ListSource | null {
 	const sort = useFolderSort();
 
 	return useMemo(() => {
-		if (pathname === "/") return { key: ["kaleidoscope", "all"], path: "/kaleidoscope/assets" };
+		if (pathname === "/photos") return { key: ["kaleidoscope", "all"], path: "/kaleidoscope/assets" };
 
 		const folder = /^\/folders\/([^/]+)$/.exec(pathname)?.[1];
 		if (folder) {

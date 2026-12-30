@@ -23,8 +23,8 @@ export const validateTimelineSearch = (s: Record<string, unknown>): TimelineSear
 
 export function TimelinePage() {
 	useDocumentTitle(t.nav.photos);
-	const search = useSearch({ from: "/" });
-	const navigate = useNavigate({ from: "/" });
+	const search = useSearch({ from: "/photos" });
+	const navigate = useNavigate({ from: "/photos" });
 	// 从时间线点开的：关闭时用浏览器后退，这样“返回”键和关闭按钮行为一致
 	const openedHere = useRef(false);
 

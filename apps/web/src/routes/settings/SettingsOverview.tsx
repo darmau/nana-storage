@@ -1,3 +1,4 @@
+import { CurtainSetting } from "../../ui/PrivacyCurtain";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
@@ -186,6 +187,7 @@ function Appearance() {
 					</button>
 				))}
 			</div>
+			<CurtainSetting />
 		</Group>
 	);
 }

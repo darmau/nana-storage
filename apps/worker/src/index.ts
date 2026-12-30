@@ -1,3 +1,4 @@
+import { gallery } from "./gallery";
 import { Hono } from "hono";
 import { z } from "zod";
 import { JOB_STALE_MS, MAX_MONTHLY_BUDGET_USD, MIN_MONTHLY_BUDGET_USD, PROCESSOR_POOL_SIZE, type JobMessage, type PurgeMessage } from "@nana/shared";
@@ -86,6 +87,7 @@ api.route("/quality", quality);
 api.route("/compose", compose);
 api.route("/live-photo", livephoto);
 api.route("/", library);
+api.route("/gallery", gallery);
 api.route("/", similar);
 api.route("/", people);
 api.route("/", faceRebuilds);

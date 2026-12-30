@@ -70,17 +70,17 @@
 /* 深色：跟随系统（设置里没有强制浅色时），或者设置里选了深色 */
 @media (prefers-color-scheme: dark) {
 	:root:not([data-theme="light"]) {
-		--bg: #0e0f11;
+		--bg: #101011;
 		--surface: #1b1d21;
 		--surface-2: #25282d;
 		--card: #17191c;
 		--border: #2a2d33;
 		--fg: #f2f3f0;
 		--muted: #a9aeb6;
-		--accent: #9dbbf5;
+		--accent: #d6b78b;
 		--accent-fg: #0e1a33;
-		--accent-soft: rgb(157 187 245 / 0.16);
-		--accent-ink: #c3d5f9;
+		--accent-soft: rgb(214 183 139 / 0.16);
+		--accent-ink: #ebd4ae;
 		--danger: #f08a7a;
 		--ok: #7fc8a4;
 		--notice: #2a251c;
@@ -92,17 +92,17 @@
 /* 设置里选了深色；查看器不管主题，一律深色 */
 :root[data-theme="dark"],
 .theme-dark {
-	--bg: #0e0f11;
+	--bg: #101011;
 	--surface: #1b1d21;
 	--surface-2: #25282d;
 	--card: #17191c;
 	--border: #2a2d33;
 	--fg: #f2f3f0;
 	--muted: #a9aeb6;
-	--accent: #9dbbf5;
+	--accent: #d6b78b;
 	--accent-fg: #0e1a33;
-	--accent-soft: rgb(157 187 245 / 0.16);
-	--accent-ink: #c3d5f9;
+	--accent-soft: rgb(214 183 139 / 0.16);
+	--accent-ink: #ebd4ae;
 	--danger: #f08a7a;
 	--ok: #7fc8a4;
 	--warn: #f2c66d;

@@ -410,3 +410,5 @@ export const IconLogo = ({ size = 28 }: { size?: number }) => (
 		<path d="M16 12L19.13 13.51L19.9 16.89L17.74 19.6L14.26 19.6L12.1 16.89L12.87 13.51Z" fill="#f2b544" />
 	</svg>
 );
+
+export const IconHome = icon(<path d="M3 10L12 3l9 7v11h-6v-7H9v7H3z"/>);

@@ -1,3 +1,4 @@
+import { Bookmark, FolderPortrait } from "./GalleryState";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -462,6 +463,12 @@ export function FoldersPage() {
 					/>
 				</div>
 			</div>
+			{current && (
+				<div className="flex items-center gap-2">
+					<Bookmark source={source} label={data?.path.slice(-2).map((f) => f.name).join(" / ")} />
+					<FolderPortrait key={folderId} folder={folderId} label={current.name} />
+				</div>
+			)}
 			<FolderPeople folderId={folderId} value={person} onChange={setPerson} />
 			<ListFilters type={type} setType={setType} showArchived={showArchived} setShowArchived={setShowArchived} />
 			{err && <p className="text-sm text-danger">{err}</p>}
@@ -835,6 +842,7 @@ export function AlbumPage() {
 					<h1 className="truncate" title={album.data?.name}>
 						{album.data?.name}
 					</h1>
+					<Bookmark source={source} label={album.data?.name} />
 				</div>
 				<SlideshowButton key={listKey} source={source} />
 				<PageActions
@@ -884,21 +892,29 @@ function ListFilters({
 
 export function FavoritesPage() {
 	useDocumentTitle(t.favorites.title);
+	const source = { key: ["favorites"], path: "/favorites/assets" };
 	return (
 		<div className="space-y-6">
-			<h1 className="page-title pt-1">{t.favorites.title}</h1>
-			<LibraryList source={{ key: ["favorites"], path: "/favorites/assets" }} context={{ kind: "library" }} empty={t.favorites.empty} />
+			<div className="flex items-center gap-2">
+				<h1 className="page-title pt-1">{t.favorites.title}</h1>
+				<Bookmark source={source} label={t.favorites.title} />
+			</div>
+			<LibraryList source={source} context={{ kind: "library" }} empty={t.favorites.empty} />
 		</div>
 	);
 }
 
 export function RecentPage() {
 	useDocumentTitle(t.recent.title);
+	const source = { key: ["recent"], path: "/recent/assets" };
 	return (
 		<div className="space-y-6">
-			<h1 className="page-title pt-1">{t.recent.title}</h1>
+			<div className="flex items-center gap-2">
+				<h1 className="page-title pt-1">{t.recent.title}</h1>
+				<Bookmark source={source} label={t.recent.title} />
+			</div>
 			{/* 按上传时间排序，和拍摄时间无关：不按天分组，拖动条也只有手柄、没有日期 */}
-			<LibraryList source={{ key: ["recent"], path: "/recent/assets" }} context={{ kind: "library" }} groupByDay={false} empty={t.recent.empty} />
+			<LibraryList source={source} context={{ kind: "library" }} groupByDay={false} empty={t.recent.empty} />
 		</div>
 	);
 }

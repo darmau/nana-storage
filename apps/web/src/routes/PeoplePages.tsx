@@ -1,3 +1,4 @@
+import { Bookmark, PortraitShelf } from "./GalleryState";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
@@ -183,6 +184,7 @@ export function PeoplePage() {
 					</button>
 				)}
 			</div>
+			{!showHidden && <PortraitShelf />}
 			{error && <p className="text-danger">{t.common.loadFailed(errorText(error))}</p>}
 			{!data && !error && <PeopleSkeleton />}
 			{data && !data.items.length && (
@@ -365,6 +367,7 @@ export function PersonPage() {
 						{p ? personName(p) : ""}
 					</h1>
 				</div>
+				{p && !p.hidden && <Bookmark source={source} label={personName(p)} />}
 				<SlideshowButton key={`${personId}:${type}`} source={source} />
 				{/* “确认更多照片”和“添加名字”在头像旁边有按钮，其余收进“更多” */}
 				{a && <PageActions menu={[a.rename, a.favorite, a.cleanup, a.merge, a.hide]} />}

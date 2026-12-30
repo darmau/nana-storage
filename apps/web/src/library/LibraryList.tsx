@@ -1,7 +1,7 @@
-import { useInfiniteQuery } from "@tanstack/react-query";
-import { useNavigate, useSearch } from "@tanstack/react-router";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { useNavigate, useSearch, useRouterState } from "@tanstack/react-router";
 import { errorText } from "../api";
-import { useCallback, useMemo, useRef } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import type { TimelineItem } from "../timeline/types";
 import { listNav } from "../viewer/sequence";
 import { ViewerLoader } from "../viewer/ViewerLoader";
@@ -33,19 +33,29 @@ export function LibraryList({
 	empty: React.ReactNode;
 }) {
 	const query = useInfiniteQuery(listQuery(source));
+	const qc = useQueryClient();
+	const path = useRouterState({ select: (s) => s.location.pathname });
+	const search = useSearch({ strict: false }) as { a?: string };
+	// When resuming deep in a collection, fetch a window around the saved position
+	// for the viewer. The grid still starts at the beginning on close.
+	const [resume] = useState(() =>
+		qc.getQueryData<import("../routes/GalleryState").Visit[]>(["gallery", "visits"])?.find((v) => v.path === path && v.asset === search.a),
+	);
+	const start = Math.max(0, (resume?.position ?? 0) - 200);
+	const windowQuery = useInfiniteQuery({
+		...listQuery(source),
+		queryKey: ["list", ...source.key, "resume", start],
+		initialPageParam: start,
+		enabled: !!search.a && start > 0,
+	});
+	const windowItems = useMemo(() => windowQuery.data?.pages.flatMap((p) => p.items) ?? [], [windowQuery.data]);
 	const items = useMemo<TimelineItem[]>(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
 	const details = useMemo(
 		() => (view === "list" ? (query.data?.pages.flatMap((p) => p.details ?? p.items.map(() => undefined)) ?? []) : []),
 		[query.data, view],
 	);
-	const previews = useMemo(
-		() => (view === "list" ? (query.data?.pages.flatMap((p) => p.previews ?? []) ?? []) : []),
-		[query.data, view],
-	);
-	const paths = useMemo(
-		() => (view === "list" ? (query.data?.pages.flatMap((p) => p.paths ?? []) ?? []) : []),
-		[query.data, view],
-	);
+	const previews = useMemo(() => (view === "list" ? (query.data?.pages.flatMap((p) => p.previews ?? []) ?? []) : []), [query.data, view]);
+	const paths = useMemo(() => (view === "list" ? (query.data?.pages.flatMap((p) => p.paths ?? []) ?? []) : []), [query.data, view]);
 	// 主题的样本列表：每个格子标出正例 / 反例 / 矛盾
 	const marks = useMemo(() => {
 		const pages = query.data?.pages;
@@ -70,7 +80,6 @@ export function LibraryList({
 			});
 		return set;
 	}, [query.data]);
-	const search = useSearch({ strict: false }) as { a?: string };
 	const navigate = useNavigate();
 	const openedHere = useRef(false);
 
@@ -96,9 +105,7 @@ export function LibraryList({
 	const loadMore = useCallback(() => {
 		if (query.hasNextPage && !query.isFetchingNextPage) void query.fetchNextPage();
 	}, [query]);
-	const loadMoreForViewer = query.hasNextPage
-		? async () => (await query.fetchNextPage()).data?.pages.flatMap((p) => p.items) ?? items
-		: null;
+	const loadMoreForViewer = query.hasNextPage ? async () => (await query.fetchNextPage()).data?.pages.flatMap((p) => p.items) ?? items : null;
 
 	if (query.error) return <p className="text-danger">{t.common.loadFailed(errorText(query.error))}</p>;
 	return (
@@ -141,7 +148,15 @@ export function LibraryList({
 				{search.a && (
 					<ViewerLoader
 						id={search.a}
-						nav={listNav(search.a, items, loadMoreForViewer)}
+						nav={
+							windowItems.some((it) => it[0] === search.a)
+								? listNav(
+										search.a,
+										windowItems,
+										windowQuery.hasNextPage ? async () => (await windowQuery.fetchNextPage()).data?.pages.flatMap((p) => p.items) ?? windowItems : null,
+									)
+								: listNav(search.a, items, loadMoreForViewer)
+						}
 						onNavigate={(n) => setA(n.id, true)}
 						onClose={close}
 						context={context.kind === "trash" ? "trash" : "library"}

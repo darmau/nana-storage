@@ -522,3 +522,63 @@ describe("favorites, trash and batch", () => {
 		expect((await call("POST", "/assets/batch", { action: "move", ids: [id(1)], folderId: id(99) })).status).toBe(404);
 	});
 });
+
+describe("gallery", () => {
+	it("groups visible uploads, samples reproducibly, and keeps manual portraits independent of faces", async () => {
+		const parent = (await call("POST", "/folders", { name: "Nana" })).json.id;
+		const folder = (await call("POST", "/folders", { name: "2026", parentId: parent })).json.id;
+		await seed(1, { folder });
+		await seed(2, { folder, deleted: 1 });
+		await seed(3, { folder });
+		await env.DB.prepare("UPDATE assets SET archived=1 WHERE id=?").bind(id(3)).run();
+		const recent = await call("GET", "/gallery/recent");
+		expect(recent.json).toMatchObject([{ folder, total: 1, asset: id(1) }]);
+		expect((await call("GET", "/gallery/batch/assets?folder=" + folder + "&since=0&until=0")).json.items).toHaveLength(1);
+		for (const mode of ["old", "balanced", "all"]) {
+			const url = "/gallery/mix/assets?seed=55&mode=" + mode;
+			const result = (await call("GET", url)).json;
+			expect(result.items).toHaveLength(1);
+			expect((await call("GET", url)).json).toEqual(result);
+		}
+		const portrait = (await call("POST", "/gallery/portraits", { folder: parent, name: "Nana", recursive: true })).json.id;
+		const path = "/gallery/portraits/" + portrait + "/assets";
+		expect((await call("GET", path)).json.items).toHaveLength(1);
+		await call("POST", "/gallery/portraits", { portrait, folder, recursive: false });
+		expect((await call("GET", path)).json.items).toHaveLength(1);
+		expect((await call("GET", "/gallery/portraits")).json).toHaveLength(2);
+		await call("POST", "/gallery/portraits", { portrait, folder, recursive: false, remove: true });
+		await call("POST", "/gallery/portraits", { portrait, folder: parent, recursive: false });
+		expect((await call("GET", path)).json.items).toHaveLength(0);
+	});
+	it("retains the last asset when pinning and excludes archived previews", async () => {
+		const path = "/favorites",
+			label = "Favorites";
+		await seed(1);
+		expect((await call("POST", "/gallery/visits", { path, label, asset: id(1) })).status).toBe(200);
+		await call("POST", "/gallery/visits", { path, label, pinned: true });
+		expect((await call("GET", "/gallery/visits")).json).toMatchObject([{ path, asset: id(1), pinned: 1 }]);
+		await env.DB.prepare("UPDATE assets SET archived=1").run();
+		expect((await call("GET", "/gallery/visits")).json[0].asset).toBeNull();
+	});
+});
+
+it("paginates a stable gallery shuffle without repeats or gaps", async () => {
+	const db = env.DB;
+	await db
+		.prepare(
+			`WITH RECURSIVE seq(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM seq WHERE n<231)
+ INSERT INTO assets (id,kind,status,width,height,created_at,updated_at)
+ SELECT printf('M%025d',n),'photo','ready',4,3,n,n FROM seq`,
+		)
+		.run();
+	const ids: string[] = [];
+	let offset: number | null = 0;
+	for (let i = 0; offset !== null && i < 6; i++) {
+		const result: { json: { items: string[][]; next: number | null } } = await call("GET", "/gallery/mix/assets?seed=123&mode=balanced&offset=" + offset);
+		ids.push(...result.json.items.map((it: string[]) => it[0]!));
+		offset = result.json.next;
+	}
+	expect(ids.length).toBe(231);
+	expect(new Set(ids).size).toBe(231);
+	expect((await call("GET", "/gallery/suggestions")).json).toEqual([]);
+});
