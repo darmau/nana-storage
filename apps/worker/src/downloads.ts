@@ -18,7 +18,12 @@ export const downloads = new Hono<Bindings>();
 const TTL_SECONDS = 600;
 const KEY = (token: string) => `dl:${token}`;
 const ID = z.string().regex(/^[0-9A-Z]{26}$/);
-const DownloadBody = z.union([z.object({ ids: z.array(ID).min(1).max(1000) }).strict(), z.object({ folderId: ID }).strict()]);
+const DownloadBody = z.union([z.object({ ids: z.array(ID).min(1).max(1000) }).strict(), z.object({
+	folderId: ID,
+	plan: z.literal(true).optional(),
+	part: z.number().int().positive().optional(),
+	version: z.number().int().nonnegative().optional(),
+}).strict()]);
 
 interface Manifest {
 	name: string;
@@ -40,22 +45,44 @@ downloads.post("/", async (c) => {
 	const body = DownloadBody.parse(await c.req.json());
 	let rows: DownloadRow[] = [];
 	let name: string | null = null;
+	let folderSkipped = 0;
 
 	if ("folderId" in body) {
-		const [folder, result] = await Promise.all([
-			c.env.DB.prepare("SELECT name FROM folders WHERE id = ?").bind(body.folderId).first<{ name: string }>(),
-			c.env.DB.prepare(
-				`SELECT f.r2_key, f.original_name, f.size, f.crc32, f.role, a.taken_at, a.tz_offset_min, a.id AS asset_id
-				 FROM assets a INDEXED BY assets_folder_visible CROSS JOIN asset_files f
-				 ON f.asset_id = a.id AND f.role IN ('original','raw','live_video')
-				 WHERE a.folder_id = ? AND a.deleted_at IS NULL AND a.status = 'ready' AND a.archived = 0`,
-			)
-				.bind(body.folderId)
-				.all<DownloadRow>(),
+		// Count in SQL. Only materialize one volume when the user requests it.
+		const from = `FROM assets a INDEXED BY assets_folder_visible CROSS JOIN asset_files f
+			ON f.asset_id = a.id AND f.role IN ('original','raw','live_video')
+			WHERE a.folder_id = ? AND a.deleted_at IS NULL AND a.status = 'ready' AND a.archived = 0`;
+		const db = c.env.DB;
+		const versionSQL = "SELECT v FROM cache_versions WHERE name = 'library'";
+		const [meta, summary] = await db.batch([
+			db.prepare(`SELECT name, (${versionSQL}) AS version FROM folders WHERE id = ?`).bind(body.folderId),
+			db.prepare(`SELECT COUNT(f.crc32) AS files, COUNT(*) - COUNT(f.crc32) AS skipped,
+				SUM(CASE WHEN f.crc32 IS NOT NULL THEN f.size ELSE 0 END) AS bytes,
+				MAX(length(CAST(f.r2_key AS BLOB)) + length(CAST(COALESCE(f.original_name, '') AS BLOB))) AS longest ${from}`)
+				.bind(body.folderId),
 		]);
+		const folder = meta!.results[0] as { name: string; version: number } | undefined;
 		if (!folder) return c.json({ error: "not found" }, 404);
-		name = `${uniqueNames([folder.name])[0]}.zip`;
-		rows = result.results;
+		const { files, skipped, bytes, longest } = summary!.results[0] as { files: number; skipped: number; bytes: number; longest: number };
+		if (!files) return c.json({ error: "nothing to download yet" }, 409);
+		// Reserve room for JSON escapes and generated names. Limit R2 reads per ZIP.
+		const perPart = Math.max(1, Math.min(500, Math.floor(4 * 1024 * 1024 / (512 + 6 * longest))));
+		const parts = Math.ceil(files / perPart);
+		if (body.plan) return c.json({ files, skipped, bytes, parts, version: folder.version });
+		const part = body.part ?? 1;
+		if (part > parts || (parts > 1 && !body.part) || (body.part && body.version !== folder.version))
+			return c.json({ error: "refresh download plan" }, 409);
+		const [page, version] = await db.batch([
+			db.prepare(`SELECT f.r2_key, f.original_name, f.size, f.crc32, f.role, a.taken_at, a.tz_offset_min, a.id AS asset_id
+				${from} AND f.crc32 IS NOT NULL ORDER BY a.taken_at DESC, a.id DESC, f.role, f.id LIMIT ? OFFSET ?`)
+				.bind(body.folderId, perPart, (part - 1) * perPart),
+			db.prepare(versionSQL),
+		]);
+		if ((version!.results[0] as { v: number }).v !== folder.version) return c.json({ error: "refresh download plan" }, 409);
+		const suffix = parts > 1 ? `-${String(part).padStart(String(parts).length, "0")}` : "";
+		name = `${uniqueNames([folder.name])[0]}${suffix}.zip`;
+		rows = page!.results as unknown as DownloadRow[];
+		folderSkipped = skipped;
 	} else {
 		const { ids } = body;
 		for (let i = 0; i < ids.length; i += 90) {
@@ -92,7 +119,7 @@ downloads.post("/", async (c) => {
 		url: `/api/downloads/${token}`,
 		files: files.length,
 		bytes: files.reduce((n, f) => n + f.size, 0),
-		skipped: rows.length - files.length,
+		skipped: folderSkipped + rows.length - files.length,
 	});
 });
 

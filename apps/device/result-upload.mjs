@@ -35,4 +35,3 @@ export async function uploadResult(call, base, q, name, key, path) {
 	}
 	await call(`${out}/mpu/${encodeURIComponent(created.uploadId)}/complete?${k}`, { method: "POST", json: { parts } });
 }
-

@@ -10,6 +10,8 @@ import { invalidatePeople } from "./model";
 interface RebuildRun {
 	id: string;
 	status: "preparing" | "running" | "paused" | "done" | "reverted";
+	undoing: boolean;
+	undone: number;
 	pausedFrom: "preparing" | "running" | null;
 	total: number;
 	processed: number;
@@ -60,7 +62,10 @@ export function RebuildDialog({ onClose }: { onClose: () => void }) {
 		};
 	}, [run?.id, run?.status, run?.processed, run?.total, run?.updatedAt, retry]);
 
+	const stopUndo = useRef(false);
+	useEffect(() => () => { stopUndo.current = true; }, []);
 	const close = () => {
+		stopUndo.current = true;
 		if (dirty.current) invalidatePeople(qc);
 		onClose();
 	};
@@ -89,15 +94,22 @@ export function RebuildDialog({ onClose }: { onClose: () => void }) {
 		}
 	};
 	const rollback = async () => {
-		if (!run || !(await confirmDialog({ title: t.people.rebuildRollbackConfirm, message: t.people.rebuildRollbackMessage, confirmLabel: t.people.rebuildRollback }))) return;
+		if (!run || (!run.undoing && !(await confirmDialog({ title: t.people.rebuildRollbackConfirm, message: t.people.rebuildRollbackMessage, confirmLabel: t.people.rebuildRollback })))) return;
 		setBusy(true);
 		setError(null);
 		try {
-			const res = await api<{ restored: number; skipped: number }>(`/face-rebuilds/${run.id}/rollback`, { method: "POST" });
-			setRolledBack(res);
-			setRun(null);
-			dirty.current = true;
-			invalidatePeople(qc);
+			stopUndo.current = false;
+			do {
+				const res = await api<{ restored: number; skipped: number; done: boolean }>(`/face-rebuilds/${run.id}/rollback`, { method: "POST" });
+				dirty.current = true;
+				if (res.done) {
+					setRolledBack(res);
+					setRun(null);
+					invalidatePeople(qc);
+					break;
+				}
+				setRun({ ...run, status: "paused", undoing: true, undone: res.restored + res.skipped });
+			} while (!stopUndo.current);
 		} catch (e) {
 			setError(errorText(e));
 		} finally {
@@ -106,7 +118,7 @@ export function RebuildDialog({ onClose }: { onClose: () => void }) {
 	};
 
 	const activeRun = run && ["preparing", "running", "paused"].includes(run.status);
-	const percent = run?.total ? Math.min(100, (run.processed / run.total) * 100) : 0;
+	const percent = run?.total ? Math.min(100, ((run.undoing ? run.undone : run.processed) / run.total) * 100) : 0;
 	return (
 		<Modal title={t.people.rebuildTitle} onClose={close}>
 			<div className="space-y-5">
@@ -125,24 +137,24 @@ export function RebuildDialog({ onClose }: { onClose: () => void }) {
 						<div className="space-y-2">
 							<div className="flex items-center justify-between text-sm">
 								<span className="font-medium">
-									{run.status === "preparing" ? t.people.rebuildPreparing : run.status === "running" ? t.people.rebuildRunning : run.status === "paused" ? t.people.rebuildPaused : t.people.rebuildDone}
+									{run.undoing ? t.people.undoing : run.status === "preparing" ? t.people.rebuildPreparing : run.status === "running" ? t.people.rebuildRunning : run.status === "paused" ? t.people.rebuildPaused : t.people.rebuildDone}
 								</span>
-								<span className="tabular-nums text-muted">{run.status === "preparing" ? t.people.rebuildSnapshot(run.total) : t.people.rebuildProgress(run.processed, run.total)}</span>
+								<span className="tabular-nums text-muted">{run.status === "preparing" ? t.people.rebuildSnapshot(run.total) : t.people.rebuildProgress(run.undoing ? run.undone : run.processed, run.total)}</span>
 							</div>
 							<div className="h-2 overflow-hidden rounded-full bg-surface">
 								<div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${run.status === "done" ? 100 : percent}%` }} />
 							</div>
 						</div>
 						<p className="text-xs leading-5 text-muted">{run.status === "done" ? t.people.rebuildDoneHint : t.people.rebuildContinueNote}</p>
-						{error && <button className="btn w-full justify-center" onClick={() => setRetry((n) => n + 1)}>{t.people.rebuildRetry}</button>}
+						{error && !run.undoing && <button className="btn w-full justify-center" onClick={() => setRetry((n) => n + 1)}>{t.people.rebuildRetry}</button>}
 						<div className="flex flex-wrap justify-end gap-2 border-t border-border pt-4">
 							{run.status === "done" && <button className="btn-primary" disabled={busy} onClick={() => void start()}>{t.people.rebuildRestart}</button>}
-							{run.status === "paused" ? (
+							{run.undoing ? (busy && <button className="btn" onClick={() => { stopUndo.current = true; }}>{t.people.rebuildPause}</button>) : run.status === "paused" ? (
 								<button className="btn-primary" disabled={busy} onClick={() => void setPaused(false)}><IconPlay size={17} />{t.people.rebuildResume}</button>
 							) : activeRun ? (
 								<button className="btn" disabled={busy} onClick={() => void setPaused(true)}><IconPause size={17} />{t.people.rebuildPause}</button>
 							) : null}
-							<button className="btn text-danger" disabled={busy} onClick={() => void rollback()}><IconUndo size={17} />{t.people.rebuildRollback}</button>
+							<button className="btn text-danger" disabled={busy} onClick={() => void rollback()}><IconUndo size={17} />{run.undoing ? t.people.continueUndo : t.people.rebuildRollback}</button>
 						</div>
 					</>
 				)}

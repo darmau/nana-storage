@@ -194,6 +194,7 @@ async function transcode(call, base, q, plan, inputs, results, dir, onStage) {
 		console.warn(JSON.stringify({ event: "transcode_failed", jobId: plan.jobId, error: String(e?.message ?? e).slice(0, 300) }));
 		return null;
 	}
+	if (!r.outPath) return r.body;
 	onStage("upload");
 	await uploadResult(call, base, q, "hevc", plan.outputs.hevc, r.outPath);
 	return r.body;

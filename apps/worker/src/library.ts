@@ -14,8 +14,8 @@ import { z } from "zod";
 import { cleanFolderName } from "./folders";
 import { createJob } from "./jobs";
 import { applyMaskToFaces } from "./people";
-import { deleteAssetsPermanently } from "./purge";
-import { purgeCutoff, purgeRemaining, startTrashPurge } from "./trash-purge";
+import { deleteTrashedAssets } from "./purge";
+import { purgeCutoff, purgeRemaining, startTrashPurge, resumeTrashPurge, PURGE_STALL_MS } from "./trash-purge";
 import { searchSource, updateSearchDescription } from "./search";
 import { descSearch, searchDescriptions, syncDesc } from "./desc-search";
 import { ITEM_COLUMNS, type TimelineItem, toItem } from "./timeline";
@@ -647,10 +647,15 @@ library.get("/trash/assets", async (c) => {
 library.post("/trash/empty", async (c) => c.json(await startTrashPurge(c.env)));
 
 /** 回收站页面顶部显示：清空是否进行中、还剩多少张。 */
+library.post("/trash/resume", async c => {
+	const { run } = z.object({ run: z.number().int() }).parse(await c.req.json());
+	return await resumeTrashPurge(c.env, run) ? c.json({ ok: true }) : c.json({ error: "purge changed" }, 409);
+});
+
 library.get("/trash/status", async (c) => {
 	const row = await purgeCutoff(c.env);
 	if (!row) return c.json({ active: false, remaining: 0 });
-	return c.json({ active: true, remaining: await purgeRemaining(c.env, row.cutoff) });
+	return c.json({ active: true, run: row.started_at, failures: row.failures, retryAt: Math.max(row.started_at, row.progress_at) + PURGE_STALL_MS, remaining: await purgeRemaining(c.env, row.cutoff) });
 });
 
 // ---------------------------------------------------------------- 批量操作
@@ -692,7 +697,7 @@ library.post("/assets/batch", async (c) => {
 				.all<{ id: string }>();
 			ids.push(...results.map((r) => r.id));
 		}
-		return c.json({ changed: await deleteAssetsPermanently(env, ids) });
+		return c.json({ changed: await deleteTrashedAssets(env, ids, now) });
 	}
 
 	if (body.action === "move" && body.folderId) {
@@ -715,7 +720,7 @@ library.post("/assets/batch", async (c) => {
 			update = ["deleted_at = ?", [now], "AND deleted_at IS NULL", []];
 			break;
 		case "restore":
-			update = ["deleted_at = NULL", [], "AND deleted_at IS NOT NULL", []];
+			update = ["deleted_at = NULL", [], "AND deleted_at IS NOT NULL AND purge_claimed = 0", []];
 			break;
 		case "move":
 			update = ["folder_id = ?", [body.folderId], "AND folder_id IS NOT ?", [body.folderId]];
@@ -771,6 +776,9 @@ library.post("/assets/batch", async (c) => {
 		// 计数用 RETURNING：D1 的 meta.changes 会把触发器（data_version）写的行也算进去
 		changed += res.results.length;
 	}
+	if (body.action === "restore" && !changed) return c.json({ error: "restore unavailable" }, 409);
+	if (body.action === "restore" && changed < body.ids.length)
+		return c.json({ changed, skipped: body.ids.length - changed });
 	return c.json({ changed });
 });
 
@@ -784,6 +792,7 @@ const EditBody = z
 	.object({
 		takenAt: TakenAt.optional(),
 		location: LatLon.nullable().optional(),
+		expectedDescription: z.string().max(2000).nullable().optional(),
 		description: z.string().max(2000).nullable().optional(),
 		rotation: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional(),
 		/** 裁切框（相对于旋转之后的整张图，见 shared 的 CropBox），null 去掉裁切。和 rotation 一起提交时按新的角度理解。 */
@@ -899,11 +908,15 @@ library.patch("/assets/:id", async (c) => {
 	sets.push("meta_locked = meta_locked | ?", "updated_at = ?");
 	binds.push(lock, Date.now());
 
-	const stmts = [env.DB.prepare(`UPDATE assets SET ${sets.join(", ")} WHERE id = ?`).bind(...binds, id)];
+	const expected = body.expectedDescription;
+	const condition = expected === undefined ? "" : " AND description IS ?";
+	const stmts = [env.DB.prepare(`UPDATE assets SET ${sets.join(", ")} WHERE id = ?${condition} RETURNING id`)
+		.bind(...binds, id, ...(expected === undefined ? [] : [expected]))];
 	if (description !== undefined) {
-		stmts.push(updateSearchDescription(env, id, description ?? ""));
+		stmts.push(updateSearchDescription(env, id, description ?? "", expected !== undefined));
 	}
-	await env.DB.batch(stmts);
+	const [updated] = await env.DB.batch(stmts);
+	if (!updated!.results.length) return c.json({ error: "description changed" }, 409);
 	// 描述变化后同步进 AI Search（写/改 → upload，清空 → delete）。失败只记日志，不影响写描述。
 	if (description !== undefined) {
 		await syncDesc(env, id, description);

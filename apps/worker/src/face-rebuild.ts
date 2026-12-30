@@ -1,4 +1,4 @@
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import { z } from "zod";
 import { FACE_DIMS, FACE_MIN_PX, FACE_MIN_SCORE } from "@nana/shared";
 import { ASSIGNED, FACE_STATE, faceIndex, indexFaces, recognizeFace } from "./people";
@@ -19,12 +19,35 @@ const PREPARE_BATCH = 250;
 const RECOGNIZE_BATCH = 100;
 const MAX_BATCH = 300;
 
+// Recognition awaits external calls between D1 writes. Serialize it with undo,
+// including across tabs. A terminated request cannot leave a permanent lock.
+const exclusiveBatch: MiddlewareHandler<Bindings> = async (c, next) => {
+	const id = ID.parse(c.req.param("id"));
+	const now = Date.now();
+	const until = now + 15 * 60_000;
+	const lease = await c.env.DB.prepare(
+		"UPDATE face_rebuilds SET busy_until = ? WHERE id = ? AND busy_until <= ? RETURNING id",
+	).bind(until, id, now).first();
+	if (!lease) {
+		if (!(await getRun(c.env, id))) return c.json({ error: "not found" }, 404);
+		return c.json({ error: "rebuild busy" }, 409);
+	}
+	try {
+		await next();
+	} finally {
+		await c.env.DB.prepare("UPDATE face_rebuilds SET busy_until = 0 WHERE id = ? AND busy_until = ?").bind(id, until).run();
+	}
+};
+
 interface RunRow {
 	id: string;
 	status: "preparing" | "running" | "paused" | "done" | "reverted";
 	paused_from: "preparing" | "running" | null;
 	total: number;
 	processed: number;
+	rollback_after: string | null;
+	restored: number;
+	skipped: number;
 	unassigned_after: string | null;
 	unassigned_done: number;
 	created_at: number;
@@ -36,6 +59,8 @@ const runJson = (r: RunRow) => ({
 	id: r.id,
 	status: r.status,
 	pausedFrom: r.paused_from,
+	undoing: r.rollback_after !== null,
+	undone: r.restored + r.skipped,
 	total: r.total,
 	processed: r.processed,
 	createdAt: r.created_at,
@@ -116,12 +141,13 @@ interface PreparePersonRow {
 async function prepareCandidates(env: Env, run: RunRow, person: PreparePersonRow | null): Promise<PrepareRow[]> {
 	const after = person ? person.prepared_after : run.unassigned_after;
 	const binds: (string | number | null)[] = person ? [person.person_id] : [];
-	binds.push(after, after, run.id, run.id, PREPARE_BATCH);
+	if (after !== null) binds.push(after);
+	binds.push(run.id, run.id, PREPARE_BATCH);
 	const { results } = await env.DB.prepare(
 		`SELECT f.id, f.person_id, f.assigned, f.state
 		 FROM faces f INDEXED BY faces_person_prepare CROSS JOIN assets a ON a.id = f.asset_id
 		 WHERE ${person ? "f.person_id = ?" : "f.person_id IS NULL"}
-		   AND (? IS NULL OR f.id > ?)
+		   ${after === null ? "" : "AND f.id > ?"}
 		   AND f.masked = 0 AND f.state != ${FACE_STATE.ignored} AND f.assigned != ${ASSIGNED.manual} AND ${VISIBLE}
 		   AND NOT EXISTS (SELECT 1 FROM face_rebuild_seeds s WHERE s.run_id = ? AND s.face_id = f.id)
 		   AND NOT EXISTS (SELECT 1 FROM face_rebuild_faces q WHERE q.run_id = ? AND q.face_id = f.id)
@@ -227,7 +253,7 @@ async function recognizeBatch(env: Env, run: RunRow, batch: number): Promise<voi
 	]);
 }
 
-faceRebuilds.post("/face-rebuilds/:id/advance", async (c) => {
+faceRebuilds.post("/face-rebuilds/:id/advance", exclusiveBatch, async (c) => {
 	const id = ID.parse(c.req.param("id"));
 	const run = await getRun(c.env, id);
 	if (!run) return c.json({ error: "not found" }, 404);
@@ -249,13 +275,13 @@ faceRebuilds.post("/face-rebuilds/:id/pause", async (c) => {
 	return c.json({ run: runJson((await getRun(c.env, id))!) });
 });
 
-faceRebuilds.post("/face-rebuilds/:id/resume", async (c) => {
+faceRebuilds.post("/face-rebuilds/:id/resume", exclusiveBatch, async (c) => {
 	const id = ID.parse(c.req.param("id"));
 	const run = await getRun(c.env, id);
 	if (!run) return c.json({ error: "not found" }, 404);
-	if (run.status !== "paused") return c.json({ error: "face rebuild is not paused" }, 409);
+	if (run.status !== "paused" || run.rollback_after !== null) return c.json({ error: "face rebuild is not paused" }, 409);
 	const next = run.paused_from ?? "running";
-	await c.env.DB.prepare("UPDATE face_rebuilds SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ?").bind(next, Date.now(), id).run();
+	await c.env.DB.prepare("UPDATE face_rebuilds SET status = ?, paused_from = NULL, updated_at = ? WHERE id = ? AND rollback_after IS NULL").bind(next, Date.now(), id).run();
 	// 暂停恰好发生在最后一批之后时，恢复直接进入完成状态。
 	if (next === "running") {
 		const left = await c.env.DB.prepare("SELECT COUNT(*) AS n FROM face_rebuild_faces WHERE run_id = ? AND processed = 0").bind(id).first<{ n: number }>();
@@ -265,41 +291,41 @@ faceRebuilds.post("/face-rebuilds/:id/resume", async (c) => {
 });
 
 /** 恢复本次运行重置过的每一张脸；运行后被手动修改的脸不覆盖。 */
-faceRebuilds.post("/face-rebuilds/:id/rollback", async (c) => {
+faceRebuilds.post("/face-rebuilds/:id/rollback", exclusiveBatch, async (c) => {
 	const id = ID.parse(c.req.param("id"));
 	const run = await getRun(c.env, id);
 	if (!run) return c.json({ error: "not found" }, 404);
 	if (run.status === "reverted") return c.json({ error: "face rebuild is not active" }, 409);
-	let restored = 0;
-	let skipped = 0;
-	let offset = 0;
-	for (;;) {
-		const { results: changes } = await c.env.DB.prepare(
-			`SELECT face_id, previous_person_id, previous_assigned, previous_state
-			 FROM face_rebuild_faces WHERE run_id = ? ORDER BY face_id LIMIT ? OFFSET ?`,
-		).bind(id, 90, offset).all<{ face_id: string; previous_person_id: string | null; previous_assigned: number; previous_state: number }>();
-		if (!changes.length) break;
-		offset += changes.length;
-		const { results: current } = await c.env.DB.prepare(
-			`SELECT id, assigned FROM faces WHERE id IN (${changes.map(() => "?").join(",")})`,
-		).bind(...changes.map((ch) => ch.face_id)).all<{ id: string; assigned: number }>();
-		const manual = new Set(current.filter((f) => f.assigned === ASSIGNED.manual).map((f) => f.id));
-		const stmts: D1PreparedStatement[] = [];
-		for (const ch of changes) {
-			if (manual.has(ch.face_id)) {
-				skipped++;
-				continue;
-			}
-			stmts.push(c.env.DB.prepare("UPDATE faces SET person_id = ?, assigned = ?, state = ? WHERE id = ?")
-				.bind(ch.previous_person_id, ch.previous_assigned, ch.previous_state, ch.face_id));
-			restored++;
-		}
-		if (stmts.length) await c.env.DB.batch(stmts);
-	}
-	await c.env.DB.batch([
-		c.env.DB.prepare("DELETE FROM people WHERE name IS NULL AND NOT EXISTS (SELECT 1 FROM faces f WHERE f.person_id = people.id)"),
-		c.env.DB.prepare("UPDATE face_rebuilds SET status = 'reverted', paused_from = NULL, reverted_at = ?, updated_at = ? WHERE id = ?")
-			.bind(Date.now(), Date.now(), id),
+	// Persist a keyset cursor and both counters in the same transaction as the
+	// face changes. A second tab with the same cursor cannot apply a page twice.
+	const db = c.env.DB;
+	const after = run.rollback_after ?? "";
+	const { results } = await db.prepare(
+		"SELECT face_id FROM face_rebuild_faces WHERE run_id = ? AND face_id > ? ORDER BY face_id LIMIT ?",
+	).bind(id, after, PREPARE_BATCH + 1).all<{ face_id: string }>();
+	const count = Math.min(results.length, PREPARE_BATCH);
+	const last = results[count - 1]?.face_id ?? after;
+	const done = results.length <= PREPARE_BATCH;
+	const now = Date.now();
+	const [, progress] = await db.batch([
+		db.prepare(
+			`UPDATE faces AS f SET (person_id, assigned, state) = (
+				SELECT previous_person_id, previous_assigned, previous_state FROM face_rebuild_faces
+				WHERE run_id = ?1 AND face_id = f.id
+			) WHERE f.id IN (
+				SELECT face_id FROM face_rebuild_faces WHERE run_id = ?1 AND face_id > ?2 AND face_id <= ?3
+				AND (previous_person_id IS NULL OR EXISTS (SELECT 1 FROM people WHERE id = previous_person_id))
+			) AND f.assigned != ${ASSIGNED.manual}
+			AND EXISTS (SELECT 1 FROM face_rebuilds WHERE id = ?1 AND rollback_after IS ?4 AND status != 'reverted')`,
+		).bind(id, after, last, run.rollback_after),
+		db.prepare(
+			`UPDATE face_rebuilds SET restored = restored + changes(), skipped = skipped + ? - changes(),
+			 rollback_after = ?, status = ?, paused_from = NULL, updated_at = ?, reverted_at = ?
+			 WHERE id = ? AND rollback_after IS ? AND status != 'reverted' RETURNING restored, skipped`,
+		).bind(count, last, done ? "reverted" : "paused", now, done ? now : null, id, run.rollback_after),
+		...(done ? [db.prepare("DELETE FROM people WHERE name IS NULL AND NOT EXISTS (SELECT 1 FROM faces f WHERE f.person_id = people.id)")] : []),
 	]);
-	return c.json({ restored, skipped, total: run.total });
+	const counters = progress!.results[0];
+	if (!counters) return c.json({ error: "rollback advanced elsewhere" }, 409);
+	return c.json({ ...counters, done, total: run.total });
 });

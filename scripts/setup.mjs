@@ -156,6 +156,8 @@ async function main() {
 	if (kv.some((n) => n.title === "nana-kv")) console.log("  = KV nana-kv (already exists)");
 	else ensure("KV nana-kv", ["kv", "namespace", "create", "nana-kv"]);
 	ensure("R2 nana-photos", ["r2", "bucket", "create", "nana-photos"]);
+	ensure("Queue nana-purge", ["queues", "create", "nana-purge"]);
+	ensure("Queue nana-purge-dlq", ["queues", "create", "nana-purge-dlq"]);
 	ensure("Queue nana-jobs", ["queues", "create", "nana-jobs"]);
 	ensure("Queue nana-jobs-dlq", ["queues", "create", "nana-jobs-dlq"]);
 	// 维度和度量创建后不能改。

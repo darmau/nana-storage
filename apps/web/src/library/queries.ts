@@ -102,7 +102,7 @@ export const albumsQuery = { queryKey: ["albums"], queryFn: () => api<AlbumSumma
 /** 回收站页面顶部：清空是否进行中、还剩多少张（只在回收站页用，随 invalidateLibrary 刷新，不轮询）。 */
 export const trashStatusQuery = {
 	queryKey: ["trash", "status"],
-	queryFn: () => api<{ active: boolean; remaining: number }>("/trash/status"),
+	queryFn: () => api<{ active: boolean; remaining: number; run?: number; retryAt?: number; failures?: number }>("/trash/status"),
 };
 
 /** cover 字段是 "id:rev" */

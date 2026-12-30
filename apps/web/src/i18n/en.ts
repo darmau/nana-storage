@@ -42,6 +42,9 @@ export const en: Messages = {
 	},
 	api: {
 		codes: {
+			"rebuild busy": "Another rebuild batch is running. Try again shortly.",
+			"restore unavailable": "These items are being permanently deleted or have left the trash.",
+			"refresh download plan": "The library changed. Reopen the folder download list.",
 			"invalid mask": "The mask data is invalid. Please brush again.",
 			"not found": "Not found. It may have been deleted.",
 			"folder not found": "Folder not found",
@@ -157,6 +160,7 @@ export const en: Messages = {
 		estimateOverBudget: (budget: string) => `This would pass this month's limit of ${budget}, so processing will pause partway. Raise it in Settings › Cost protection.`,
 		estimateDevice: "For large batches, use device processing (apps/device) instead: your own computer does the work, with no container cost.",
 		estimateOnDevice: (name: string) => `Device ${name} is processing, so there's no container cost.`,
+		videoConversion: "Standard videos are replaced by a lossy HEVC conversion. Videos with multiple audio tracks, subtitles or HDR keep their originals.",
 		iosHint:
 			"On iPhone, the browser can only upload still images. For full Live Photos, export unmodified originals from Photos on a Mac and upload those.",
 		stopRest: "Stop remaining",
@@ -243,6 +247,9 @@ export const en: Messages = {
 		deleteForeverTitle: (n: number) => `Permanently delete ${these(n)}?`,
 		deleteForeverMessage: "This can't be undone.",
 		failed: (error: string) => `Failed: ${error}`,
+		restorePartial: (done: number, skipped: number) => `Restored ${done} items. ${skipped} are being deleted or have left the trash.`,
+		zipPlan: (files: number, bytes: string, parts: number, skipped: number) => `${files} files, ${bytes}, ${parts} ZIP archives. Skipped ${skipped} unfinished files.`,
+		zipPart: (part: number) => `Download part ${part}`,
 		downloading: (files: number, skipped: number) =>
 			`Downloading ${count(files, "file", "files")}${skipped ? ` (${fmtNumber(skipped)} still processing, skipped)` : ""}`,
 		addedToAlbum: "Added to album",
@@ -498,6 +505,8 @@ export const en: Messages = {
 		rebuildRestart: "Start another rebuild",
 		rebuildPreparing: "Preparing rollback snapshots",
 		rebuildRunning: "Rebuilding in batches",
+		undoing: "Undoing rebuild",
+		continueUndo: "Continue undo",
 		rebuildPaused: "Paused",
 		rebuildDone: "This rebuild is complete",
 		rebuildSnapshot: (n: number) => `${count(n, "face", "faces")} snapshotted`,
@@ -510,7 +519,7 @@ export const en: Messages = {
 		rebuildRollback: "Roll back rebuild",
 		rebuildRollbackConfirm: "Roll back this full rebuild?",
 		rebuildRollbackMessage: "Restore automatic assignments changed by this run. Manual changes made afterward will not be overwritten.",
-		rebuildRollbackDone: (restored: number, skipped: number) => `Restored ${count(restored, "face", "faces")}${skipped ? `; kept ${count(skipped, "manual change", "manual changes")} made afterward` : ""}.`,
+		rebuildRollbackDone: (restored: number, skipped: number) => `Restored ${count(restored, "face", "faces")}${skipped ? `. Skipped ${count(skipped, "face", "faces")} with manual changes or deleted people` : ""}.`,
 		emptyType: "This person has no photos of this type.",
 		empty: "No photos yet.",
 	},
@@ -650,6 +659,7 @@ export const en: Messages = {
 		notice: "Photos stay in Trash for 30 days, then are permanently deleted.",
 		empty: "Trash is empty.",
 		purging: "Pending deletion",
+		resume: "Resume emptying trash",
 		emptying: (n: number) => `Emptying trash… ${count(n, "item", "items")} remaining.`,
 	},
 	topics: {

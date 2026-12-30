@@ -1,3 +1,4 @@
+import { videoProfile, matchesVideo, needsHeifRetry } from "./video-check.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
@@ -94,9 +95,9 @@ export function setSessionFactory(fn) {
 }
 export { ort };
 
-export function run(cmd, args, { timeoutMs = 60_000, capture = true } = {}) {
+export function run(cmd, args, { timeoutMs = 60_000, capture = true, env = process.env } = {}) {
 	return new Promise((resolve, reject) => {
-		const child = spawn(cmd, args, { stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
+		const child = spawn(cmd, args, { env, stdio: ["ignore", capture ? "pipe" : "ignore", "pipe"] });
 		const out = [];
 		let err = "";
 		child.stdout?.on("data", (d) => out.push(d));
@@ -337,9 +338,18 @@ const header = async (path, field) => Number((await run("vipsheader", ["-f", fie
 async function deriveImages(source, dir, rotation, onThumb, crop = null, mask = null) {
 	const preview = join(dir, "preview.webp");
 	// ">" 只缩小不放大
-	await run("vipsthumbnail", [source, "-s", `${PREVIEW_EDGE}x${PREVIEW_EDGE}>`, "-o", `${preview}[${WEBP_OPTS}]`], {
-		timeoutMs: 60_000,
-	});
+	const args = [source, "-s", `${PREVIEW_EDGE}x${PREVIEW_EDGE}>`, "-o", `${preview}[${WEBP_OPTS}]`];
+	const deadline = Date.now() + 60_000;
+	try {
+		await run("vipsthumbnail", args);
+	} catch (error) {
+		if (!needsHeifRetry(error.message) || Date.now() >= deadline) throw error;
+		// Confine compatibility mode to this one bounded decoder subprocess.
+		await run("prlimit", ["--as=2147483648", "--", "vipsthumbnail", ...args], {
+			timeoutMs: Math.max(1, deadline - Date.now()),
+			env: { ...process.env, LIBHEIF_SECURITY_LIMITS: "OFF", VIPS_CONCURRENCY: "2" },
+		});
+	}
 	let previewSrc = preview;
 	if (mask) {
 		previewSrc = join(dir, "preview-mask.webp");
@@ -671,28 +681,36 @@ export async function deriveTask(
  */
 export async function transcodeTask(input, dir, { timeoutMs }) {
 	const out = join(dir, "out.mp4");
+	const deadline = Date.now() + timeoutMs;
+	const remaining = () => {
+		const ms = deadline - Date.now();
+		if (ms <= 0) throw new Error("transcode timeout");
+		return ms;
+	};
+	const probe = async path => videoProfile(JSON.parse((await run("ffprobe", [
+		"-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", path,
+	], { timeoutMs: Math.min(15_000, remaining()) })).toString()));
+	const original = { sha256: input.sha256, size: input.size, crc32: input.crc32 };
+	const keep = { body: { in: original, out: null }, outPath: null };
+	const before = await probe(input.path);
+	if (!before) return keep;
 	await run(
 		"ffmpeg",
 		[
-			"-v", "error", "-i", input.path,
+			"-v", "error", "-xerror", "-i", input.path,
 			"-map", "0:v:0", "-map", "0:a:0?",
 			"-c:v", "libx265", "-tag:v", "hvc1", "-preset", "veryfast", "-crf", "23",
 			"-pix_fmt", "yuv420p",
 			"-c:a", "aac", "-b:a", "128k",
 			"-movflags", "+faststart", "-y", out,
 		],
-		{ timeoutMs, capture: false },
+		{ timeoutMs: remaining(), capture: false },
 	);
-	const buf = await readFile(out);
-	const body = {
-		in: { sha256: input.sha256, size: input.size, crc32: input.crc32 },
-		out: {
-			sha256: createHash("sha256").update(buf).digest("hex"),
-			size: buf.length,
-			crc32: crc32(buf) >>> 0,
-		},
-	};
-	return { body, outPath: out };
+	if (!matchesVideo(before, await probe(out))) return keep;
+	// Decode the complete output before the worker is allowed to replace anything.
+	await run("ffmpeg", ["-v", "error", "-xerror", "-i", out, "-map", "0", "-f", "null", "-"],
+		{ timeoutMs: remaining(), capture: false });
+	return { body: { in: original, out: await fileDigest(out), verified: true }, outPath: out };
 }
 
 /**

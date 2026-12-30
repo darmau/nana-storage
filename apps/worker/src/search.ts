@@ -18,8 +18,8 @@ export function replaceSearchRow(env: Env, assetId: string, names: string): D1Pr
 }
 
 /** 编辑描述。条目还没有索引行（没处理完）时什么也不做，处理完成时会带上描述。 */
-export function updateSearchDescription(env: Env, assetId: string, description: string): D1PreparedStatement {
-	return env.DB.prepare(`UPDATE asset_search SET description = ? WHERE rowid = ${ROWID_OF}`).bind(description, assetId);
+export function updateSearchDescription(env: Env, assetId: string, description: string, conditional = false): D1PreparedStatement {
+	return env.DB.prepare(`UPDATE asset_search SET description = ? WHERE rowid = ${ROWID_OF}${conditional ? " AND changes() > 0" : ""}`).bind(description, assetId);
 }
 
 /** 删除条目之前调用（最多 50 个 id）：先删索引行，再删 id。放进删除条目的同一个 batch。 */

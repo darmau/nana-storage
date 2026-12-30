@@ -280,6 +280,7 @@ async function transcodeToHevc(
 	const { in: input, out } = t.value;
 	if (input.sha256 !== video.sha256 || input.size !== video.size) return fail("transcode integrity check failed (sha256/size mismatch)", true);
 
+	if (!out) return seconds; // Unsupported streams or output profile mismatch: keep the original.
 	const originalName = video.original_name ? `${video.original_name.replace(/\.[^.]*$/, "")}.mp4` : null;
 	let swapped: { id: string } | null;
 	try {

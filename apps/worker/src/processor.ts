@@ -115,8 +115,9 @@ export interface MetaOutput {
 }
 /** 非 HEVC 视频转 HEVC（lib.mjs 的 transcodeTask）：in 是输入视频的校验和，out 是输出 MP4 的校验和。 */
 export interface TranscodeOutput {
+	verified?: boolean;
 	in: { sha256: string; size: number; crc32: number };
-	out: { sha256: string; size: number; crc32: number };
+	out: null | { sha256: string; size: number; crc32: number };
 }
 /** 短视频转 Live Photo 的抽帧（lib.mjs 的 posterTask）：in 是输入视频的校验和，out 是抽出来的封面 JPEG。 */
 export interface PosterOutput {
@@ -347,12 +348,17 @@ export class Processor extends DurableObject<Env> {
 			{ "x-timeout-ms": String(timeoutMs - 10_000) },
 			timeoutMs,
 			async (res) => {
+				if (res.headers.get("content-type")?.startsWith("application/json")) {
+					const skipped = await res.json<TranscodeOutput>();
+					if (skipped.out !== null) throw new Error("invalid skipped transcode");
+					return skipped;
+				}
 				const total = Number(res.headers.get("content-length"));
 				const jsonLength = Number(res.headers.get("x-json-length"));
 				if (!res.body || !(total > jsonLength && jsonLength > 0)) throw new Error("transcode returned a malformed stream");
 				const { head, rest } = await splitStream(res.body, jsonLength);
 				const body = JSON.parse(new TextDecoder().decode(head)) as TranscodeOutput;
-				if (total - jsonLength !== body.out.size) throw new Error("transcode returned a wrong length");
+				if (!body.verified || !body.out || total - jsonLength !== body.out.size) throw new Error("transcode returned a wrong length");
 				const fixed = new FixedLengthStream(body.out.size);
 				const [, written] = await Promise.all([
 					rest.pipeTo(fixed.writable),

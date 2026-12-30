@@ -39,6 +39,9 @@ export const zhCN = {
 	/** 服务端错误码（英文，日志和测试都靠它）→ 给用户看的话。没有列出的按状态码给一句通用的说明。 */
 	api: {
 		codes: {
+			"rebuild busy": "另一个整理批次尚未完成，请稍后重试。",
+			"restore unavailable": "所选项目已开始永久删除或已不在回收站，无法恢复。",
+			"refresh download plan": "资料库已变化，请重新打开文件夹下载清单。",
 			"invalid mask": "打码数据不正确，请重新涂抹",
 			"not found": "找不到了，可能已经被删除",
 			"folder not found": "文件夹不存在",
@@ -143,6 +146,7 @@ export const zhCN = {
 		ignoredUnsupported: (n: number) => `忽略不支持的文件 ${n}`,
 		closingInterrupts: "关闭或刷新标签页会中断上传",
 		appearsInTimeline: "处理完后出现在时间线里",
+		videoConversion: "普通视频会有损转为 HEVC 并替换原件。多音轨、字幕和 HDR 视频保留原件。",
 		iosHint: "iPhone 网页只能上传静态图。要完整的 Live Photo，请在 Mac 的“照片”里导出未修改的原件再上传。",
 		/** 上传面板的容器费用估算（upload/estimate.ts）。time 是格式化好的时长。 */
 		estimate: (time: string, cost: string, basis: string | null) =>
@@ -235,6 +239,9 @@ export const zhCN = {
 		deleteForeverTitle: (n: number) => `永久删除${n > 1 ? `这 ${n} 项` : "这张照片"}？`,
 		deleteForeverMessage: "此操作无法撤销。",
 		failed: (error: string) => `失败：${error}`,
+		restorePartial: (done: number, skipped: number) => `已恢复 ${done} 项，另有 ${skipped} 项已开始永久删除或已不在回收站。`,
+		zipPlan: (files: number, bytes: string, parts: number, skipped: number) => `共 ${files} 个文件，${bytes}，分为 ${parts} 个 ZIP，跳过 ${skipped} 个未处理完成的文件。`,
+		zipPart: (part: number) => `下载第 ${part} 卷`,
 		downloading: (files: number, skipped: number) => `正在下载 ${files} 个文件${skipped ? `（${skipped} 个还没处理完，已跳过）` : ""}`,
 		addedToAlbum: "已加入相册",
 		moved: "已移动",
@@ -493,6 +500,8 @@ export const zhCN = {
 		rebuildRestart: "重新开始",
 		rebuildPreparing: "正在准备可回滚快照",
 		rebuildRunning: "正在分批重建",
+		undoing: "正在撤销整理",
+		continueUndo: "继续撤销",
 		rebuildPaused: "已暂停",
 		rebuildDone: "本轮重建完成",
 		rebuildSnapshot: (n: number) => `已快照 ${fmtNumber(n)} 张`,
@@ -505,7 +514,7 @@ export const zhCN = {
 		rebuildRollback: "回滚全库整理",
 		rebuildRollbackConfirm: "回滚这次全库整理？",
 		rebuildRollbackMessage: "恢复本次任务修改过的自动归属；整理之后新增的手动修改不会被覆盖。",
-		rebuildRollbackDone: (restored: number, skipped: number) => `已恢复 ${fmtNumber(restored)} 张面容${skipped ? `，保留整理后手动修改的 ${fmtNumber(skipped)} 张` : ""}。`,
+		rebuildRollbackDone: (restored: number, skipped: number) => `已恢复 ${fmtNumber(restored)} 张面容${skipped ? `，跳过手动修改或原人物已删除的 ${fmtNumber(skipped)} 张` : ""}。`,
 		emptyType: "这个人物没有这一类的照片。",
 		empty: "还没有照片。",
 	},
@@ -647,6 +656,7 @@ export const zhCN = {
 		notice: "照片在回收站保留 30 天，到期自动永久删除。",
 		empty: "回收站是空的。",
 		purging: "等待永久删除",
+		resume: "继续清空",
 		emptying: (n: number) => `正在清空回收站，还剩 ${fmtNumber(n)} 项。`,
 	},
 	/** 主题（smart sets） */

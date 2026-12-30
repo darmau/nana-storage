@@ -265,8 +265,9 @@ const CompressResult = z.object({
 });
 /** 设备把非 HEVC 视频转成 HEVC 的结果：in 是输入视频的校验和，out 是输出（已上传到 outputs.hevc）的校验和。 */
 const TranscodeResult = z.object({
+	verified: z.literal(true).optional(),
 	in: z.object({ sha256: Sha, size: z.number().int().nonnegative(), crc32: z.number().int().nonnegative() }),
-	out: z.object({ sha256: Sha, size: z.number().int().positive(), crc32: z.number().int().nonnegative() }),
+	out: z.object({ sha256: Sha, size: z.number().int().positive(), crc32: z.number().int().nonnegative() }).nullable(),
 });
 export const DeviceResults = z.object({
 	derive: DeriveResult.nullable().default(null),
@@ -354,6 +355,9 @@ export function precomputedProcessor(env: Env, plan: DevicePlan, results: Device
 			if (!t || keys.get(t.fileId) !== inputKey || plan.outputs.hevc !== outputKey) return fail("transcode unexpected call");
 			const r = results.transcode;
 			if (!r) return fail("not transcoded on device");
+			// Older devices did not check the output streams. Their unused upload
+			// is removed by the normal completion cleanup below.
+			if (!r.out || !r.verified) return done({ in: r.in, out: null });
 			// 设备说的字节确实在 R2 上：大小和 sha256 都对（Worker 自己算）
 			const object = await env.PHOTOS.get(outputKey);
 			if (!object || object.size !== r.out.size) {
@@ -615,7 +619,7 @@ export async function completeDeviceJob(env: Env, job: JobRow, results: DeviceRe
 	}
 	// 设备转成 HEVC 了但 handler 没用上（比如并进了 Live Photo，或者处理失败）：没有记录引用它就删掉
 	const hevc = plan.outputs.hevc;
-	if (hevc && results.transcode && !state.transcodeUsed) {
+	if (hevc && results.transcode?.out && !state.transcodeUsed) {
 		const used = await env.DB.prepare("SELECT 1 FROM asset_files WHERE r2_key = ?").bind(hevc).first();
 		if (!used) await env.PHOTOS.delete(hevc);
 	}

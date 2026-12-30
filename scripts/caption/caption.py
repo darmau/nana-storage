@@ -256,7 +256,7 @@ def clear_captions(nana: Nana, db):
             if not cur:
                 db.execute("DELETE FROM done WHERE asset_id = ?", (aid,))
             elif " ".join(cur.split()) == " ".join((caption or "").split()):
-                nana.request("PATCH", f"/api/assets/{aid}", body={"description": None})
+                nana.request("PATCH", f"/api/assets/{aid}", body={"description": None, "expectedDescription": asset.get("description")})
                 db.execute("DELETE FROM done WHERE asset_id = ?", (aid,))
                 cleared += 1
             else:
@@ -472,7 +472,13 @@ def main():
             rev = int(asset.get("derived_rev") or 0)
             path = " / ".join(f.get("name") for f in (asset.get("folder_path") or []) if f.get("name"))
             text = caption_one(nana, args.model, aid, rev, args.max_edge, path, args.prompt)
-            nana.request("PATCH", f"/api/assets/{aid}", body={"description": text})
+            try:
+                nana.request("PATCH", f"/api/assets/{aid}", body={"description": text, "expectedDescription": asset.get("description")})
+            except ApiError as e:
+                if e.status != 409:
+                    raise
+                skipped_has_desc += 1
+                continue
             mark(aid, "captioned", text)
             done += 1
             # 每张改完立刻可见：控制台一行“文件名 + 描述”，结果文件一行 JSON。

@@ -242,6 +242,21 @@ describe("folders", () => {
 		expect((await call("DELETE", `/folders/${a.json.id}`)).status).toBe(200);
 	});
 
+	it("splits folder downloads and rejects stale plans", async () => {
+		const folderId = (await call("POST", "/folders", { name: "Parts" })).json.id;
+		await env.DB.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 501)
+			INSERT INTO assets(id, kind, status, folder_id, created_at, updated_at)
+			SELECT printf('%026d',i), 'photo', 'ready', ?, 0, 0 FROM n`).bind(folderId).run();
+		await env.DB.prepare(`INSERT INTO asset_files(id,asset_id,role,r2_key,mime,size,created_at,crc32)
+			SELECT id,id,'original','o/' || id,'image/jpeg',3,0,1 FROM assets WHERE folder_id = ?`).bind(folderId).run();
+		const plan = (await call("POST", "/downloads", { folderId, plan: true })).json;
+		expect(plan).toMatchObject({ parts: 2, files: 501, bytes: 1503, skipped: 0 });
+		const request = { folderId, version: plan.version, part: 2 };
+		expect((await call("POST", "/downloads", request)).json.files).toBe(1);
+		await seed(9, { folder: folderId });
+		expect((await call("POST", "/downloads", request)).status).toBe(409);
+	});
+
 	it("downloads all ready originals in the current folder as one streaming zip", async () => {
 		const folder = await call("POST", "/folders", { name: "旅行" });
 		const child = await call("POST", "/folders", { name: "子文件夹", parentId: folder.json.id });
@@ -384,13 +399,31 @@ describe("favorites, trash and batch", () => {
 		expect(await env.PHOTOS.head(`d/${id(1)}/preview-2.webp`)).toBeNull();
 	});
 
+	it("refuses restoration after a deletion claim", async () => {
+		await seed(1, { deleted: 1 });
+		await env.DB.prepare("UPDATE assets SET purge_claimed = 1 WHERE id = ?").bind(id(1)).run();
+		expect((await call("POST", "/assets/batch", { action: "restore", ids: [id(1)] })).status).toBe(409);
+		expect(await env.DB.prepare("SELECT deleted_at FROM assets WHERE id = ?").bind(id(1)).first("deleted_at")).toBe(1);
+	});
+
+	it("does not overwrite a human edit or its search row during caption generation", async () => {
+		await seed(1);
+		await env.DB.prepare("INSERT INTO asset_search_ids (asset_id) VALUES (?)").bind(id(1)).run();
+		await env.DB.prepare("INSERT INTO asset_search(rowid,names,description) SELECT id, 'a', '' FROM asset_search_ids WHERE asset_id = ?").bind(id(1)).run();
+		const path = "/assets/" + id(1);
+		expect((await call("PATCH", path, { description: "manual", expectedDescription: null })).status).toBe(200);
+		expect((await call("PATCH", path, { description: "automatic", expectedDescription: null })).status).toBe(409);
+		expect(await env.DB.prepare("SELECT description FROM assets WHERE id = ?").bind(id(1)).first("description")).toBe("manual");
+		expect(await env.DB.prepare("SELECT description FROM asset_search WHERE rowid = (SELECT id FROM asset_search_ids WHERE asset_id = ?)").bind(id(1)).first("description")).toBe("manual");
+	});
+
 	it("empties the trash", async () => {
 		await seed(1, { deleted: Date.now() });
 		await seed(2, { deleted: Date.now() });
 		await seed(3);
 		// 非阻塞：只记下 cutoff 并投递队列，不立即删除（真正的删除由 drainTrashPurge 模拟队列消费者）
 		expect((await call("POST", "/trash/empty")).json).toEqual({ active: true, remaining: 2 });
-		expect((await call("GET", "/trash/status")).json).toEqual({ active: true, remaining: 2 });
+		expect((await call("GET", "/trash/status")).json).toMatchObject({ active: true, remaining: 2, failures: 0, run: expect.any(Number), retryAt: expect.any(Number) });
 		const list = await call("GET", "/trash/assets");
 		expect(list.json.items).toHaveLength(2);
 		expect(list.json.purging).toEqual([true, true]);

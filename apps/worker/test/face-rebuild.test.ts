@@ -54,6 +54,22 @@ beforeEach(async () => {
 });
 
 describe("full face rebuild", () => {
+	it("waits for another tab and skips deleted people when undoing", async () => {
+		await seedAsset(1);
+		await saveFaces(env, aid(1), scan(oneHot(1)), 0);
+		const id = aid(2);
+		await env.DB.batch([
+			env.DB.prepare("INSERT INTO face_rebuilds(id,status,total,created_at,updated_at,busy_until) VALUES (?, 'running',1,0,0,?)")
+				.bind(id, Date.now() + 10000),
+			env.DB.prepare(`INSERT INTO face_rebuild_faces(run_id,face_id,previous_person_id,previous_assigned,previous_state,priority)
+				SELECT ?, id, 'deleted', 1, 2, 1 FROM faces`).bind(id),
+		]);
+		const url = `/face-rebuilds/${id}/rollback`;
+		expect((await call("POST", url)).status).toBe(409);
+		await env.DB.prepare("UPDATE face_rebuilds SET busy_until = 1 WHERE id = ?").bind(id).run();
+		expect((await call("POST", url)).json).toMatchObject({ done: true, skipped: 1, restored: 0 });
+	});
+
 	it("prepares prioritized snapshots, pauses, resumes, finishes and rolls back without overriding later manual edits", async () => {
 		const people = [
 			{ id: aid(100), name: "Favorite", favorite: 1, vector: 0, trusted: true },
@@ -230,8 +246,10 @@ describe("full face rebuild", () => {
 		expect((await faceRow(aid(2000)))!).toMatchObject({ person_id: personId, assigned: 2 });
 		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM faces WHERE person_id IS NULL").first()).toEqual({ n: total });
 
+		const first = await call<any>("POST", `/face-rebuilds/${runId}/rollback`);
+		expect(first.json).toMatchObject({ done: false, restored: 250 });
 		const rolledBack = await call<any>("POST", `/face-rebuilds/${runId}/rollback`);
-		expect(rolledBack.json).toMatchObject({ restored: total, skipped: 0, total });
+		expect(rolledBack.json).toMatchObject({ done: true, restored: total, skipped: 0, total });
 		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM faces WHERE person_id = ? AND assigned = 1 AND state = 2").bind(personId).first())
 			.toEqual({ n: total });
 		expect((await faceRow(aid(2000)))!).toMatchObject({ person_id: personId, assigned: 2 });

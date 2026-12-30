@@ -100,6 +100,7 @@ export function UploadPanel() {
 								.join(" · ") || t.upload.appearsInTimeline}
 						</p>
 						{active > 0 && <CostEstimate items={snap.items} />}
+						{snap.items.some(item => item.group.kind === "video") && <p>{t.upload.videoConversion}</p>}
 						{IOS && <p>{t.upload.iosHint}</p>}
 						{(active > 0 || counts.failed > 0) && (
 							<div className="flex justify-end gap-2">

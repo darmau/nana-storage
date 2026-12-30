@@ -1,5 +1,6 @@
 import type { QueryClient } from "@tanstack/react-query";
 import { COMPRESS_BATCH_MAX, type ComposeDirection } from "@nana/shared";
+import { t } from "../i18n";
 import { api } from "../api";
 import { collapseStack } from "../timeline/expand";
 import { armLibrarySync } from "./sync";
@@ -31,8 +32,9 @@ export async function dismissStack(qc: QueryClient, stackId: string) {
 }
 
 export async function batch(qc: QueryClient, ids: string[], action: BatchAction) {
-	const res = await api<{ changed: number }>("/assets/batch", { method: "POST", json: { ids, ...action } });
+	const res = await api<{ changed: number; skipped?: number }>("/assets/batch", { method: "POST", json: { ids, ...action } });
 	invalidateLibrary(qc);
+	if (res.skipped) throw new Error(t.actions.restorePartial(res.changed, res.skipped));
 	return res;
 }
 
@@ -114,7 +116,7 @@ interface DownloadResult {
 }
 
 /** 让浏览器自己的下载管理器接收 zip（不经过页面内存）。 */
-async function startDownload(json: { ids: string[] } | { folderId: string }) {
+async function startDownload(json: { ids: string[] } | { folderId: string; part: number; version: number }) {
 	const r = await api<DownloadResult>("/downloads", { method: "POST", json });
 	const a = document.createElement("a");
 	a.href = r.url;
@@ -130,8 +132,22 @@ export function downloadZip(ids: string[]) {
 }
 
 /** 当前文件夹的全部原图，由服务端逐文件流式打包；不需要前端先加载所有分页。 */
-export function downloadFolder(folderId: string) {
-	return startDownload({ folderId });
+export interface FolderDownload {
+	folderId: string;
+	files: number;
+	skipped: number;
+	bytes: number;
+	parts: number;
+	version: number;
+}
+
+export async function planFolderDownload(folderId: string): Promise<FolderDownload> {
+	const plan = await api<Omit<FolderDownload, "folderId">>("/downloads", { method: "POST", json: { folderId, plan: true } });
+	return { folderId, ...plan };
+}
+
+export function downloadFolder({ folderId, version }: FolderDownload, part: number) {
+	return startDownload({ folderId, version, part });
 }
 
 /**

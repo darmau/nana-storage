@@ -76,12 +76,8 @@ export async function syncDesc(env: Env, assetId: string, description: string | 
 export async function deleteDescs(env: Env, assetIds: string[]): Promise<void> {
 	const index = descSearch(env);
 	if (!index) return;
-	for (const id of assetIds) {
-		try {
-			await index.items.delete(descKey(id));
-		} catch {
-			// 忽略
-		}
+	for (let i = 0; i < assetIds.length; i += 4) {
+		await Promise.allSettled(assetIds.slice(i, i + 4).map(async (id) => index.items.delete(descKey(id))));
 	}
 }
 

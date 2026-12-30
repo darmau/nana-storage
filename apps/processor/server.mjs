@@ -60,6 +60,7 @@ const tasks = {
 	async transcode(req, res, dir) {
 		const timeoutMs = Math.min(Number(req.headers["x-timeout-ms"]) || 600_000, 14 * 60_000);
 		const { body, outPath } = await transcodeTask(await receive(req, dir), dir, { timeoutMs });
+		if (!outPath) return json(res, body);
 		const head = Buffer.from(JSON.stringify(body));
 		const { size } = await stat(outPath);
 		res.writeHead(200, {

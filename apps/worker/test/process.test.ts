@@ -9,6 +9,7 @@ import { FP_MODEL_VER } from "@nana/shared";
 const fake = {
 	metaByKey: new Map<string, Record<string, unknown>>(),
 	shaByKey: new Map<string, string>(),
+	preserve: false,
 	transcodes: [] as { inputKey: string; outputKey: string }[],
 	derives: 0,
 	skipFingerprint: [] as (boolean | undefined)[],
@@ -37,7 +38,7 @@ const fakeProcessor = () =>
 			fake.transcodes.push({ inputKey, outputKey });
 			return ok({
 				in: { sha256: fake.shaByKey.get(inputKey)!, size: 100, crc32: 12345 },
-				out: { sha256: "a".repeat(64), size: 50, crc32: 456 },
+				out: fake.preserve ? null : { sha256: "a".repeat(64), size: 50, crc32: 456 },
 			});
 		},
 	}) as unknown as ProcessorLike;
@@ -91,6 +92,7 @@ describe("process job", () => {
 			env.DB.prepare("DELETE FROM asset_files"),
 			env.DB.prepare("DELETE FROM assets"),
 		]);
+		fake.preserve = false;
 		fake.transcodes.length = 0;
 		fake.derives = 0;
 	});
@@ -138,6 +140,17 @@ describe("process job", () => {
 		expect(await handleJobMessage({ jobId: live.jobId }, env)).toBe("ack");
 		expect(await asset(live.assetId)).toMatchObject({ kind: "live", status: "ready" });
 		expect(fake.transcodes).toHaveLength(0);
+	});
+
+	it("retains an unsupported video without failing its job", async () => {
+		fake.preserve = true;
+		const video = await seedAsset("video", { ...VIDEO_META, ContentIdentifier: null });
+		await env.PHOTOS.put(video.key, "original");
+		await handleJobMessage({ jobId: video.jobId }, env);
+		expect(fake.transcodes).toHaveLength(1);
+		expect(await env.DB.prepare("SELECT r2_key FROM asset_files WHERE asset_id = ? AND role = 'original'").bind(video.assetId).first("r2_key")).toBe(video.key);
+		expect(await (await env.PHOTOS.get(video.key))!.text()).toBe("original");
+		expect(await asset(video.assetId)).toMatchObject({ status: "ready" });
 	});
 
 	it("transcodes ordinary (non-HEVC) videos to HEVC, replacing the original", async () => {

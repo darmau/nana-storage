@@ -228,9 +228,11 @@ export default {
 		if (batch.queue === PURGE_QUEUE) {
 			for (const msg of batch.messages) {
 				try {
-					await drainTrashPurge(env);
+					await drainTrashPurge(env, (msg.body as PurgeMessage).run);
 					msg.ack();
 				} catch (e) {
+					await env.DB.prepare("UPDATE trash_purge SET failures = failures + 1 WHERE started_at = ?")
+						.bind((msg.body as PurgeMessage).run ?? null).run().catch(() => {});
 					console.error(JSON.stringify({ event: "trash_purge_failed", error: String(e).slice(0, 300) }));
 					msg.retry();
 				}

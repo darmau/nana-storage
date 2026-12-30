@@ -1,5 +1,5 @@
 import { PURGE_BATCH, type PurgeMessage } from "@nana/shared";
-import { deleteAssetsPermanently } from "./purge";
+import { deleteTrashedAssets } from "./purge";
 
 /**
  * 清空回收站（后台队列）：
@@ -20,10 +20,12 @@ import { deleteAssetsPermanently } from "./purge";
 export const PURGE_QUEUE = "nana-purge";
 
 /** 当前进行中的清空（没有则 null）。 */
-export function purgeCutoff(env: Env): Promise<{ cutoff: number; started_at: number } | null> {
-	return env.DB.prepare("SELECT cutoff, started_at FROM trash_purge WHERE id = 1").first<{
+export function purgeCutoff(env: Env) {
+	return env.DB.prepare("SELECT * FROM trash_purge WHERE id = 1").first<{
 		cutoff: number;
 		started_at: number;
+		progress_at: number;
+		failures: number;
 	}>();
 }
 
@@ -36,8 +38,8 @@ export async function purgeRemaining(env: Env, cutoff: number): Promise<number> 
 }
 
 /** 一次性把 count 条清空消息投递到 nana-purge 队列。只由 /trash/empty（用户点击）调用。 */
-export async function enqueuePurge(env: Env, count: number): Promise<void> {
-	const messages = Array.from({ length: count }, () => ({ body: { purge: true } satisfies PurgeMessage }));
+export async function enqueuePurge(env: Env, count: number, run: number): Promise<void> {
+	const messages = Array.from({ length: count }, () => ({ body: { purge: true, run } satisfies PurgeMessage }));
 	for (let i = 0; i < messages.length; i += 100) await env.PURGE.sendBatch(messages.slice(i, i + 100));
 }
 
@@ -45,9 +47,9 @@ export async function enqueuePurge(env: Env, count: number): Promise<void> {
  * 清空队列消费者：删掉一批（最多 PURGE_BATCH 张，按进回收站的时间从旧到新）。没有剩余时清掉状态并让列表缓存失效。
  * 出错时抛出，由 queue() 里的 msg.retry() 重投（队列 max_retries 封顶）。
  */
-export async function drainTrashPurge(env: Env): Promise<void> {
+export async function drainTrashPurge(env: Env, run?: number): Promise<void> {
 	const row = await purgeCutoff(env);
-	if (!row) return;
+	if (!row || (run !== undefined && run !== row.started_at)) return;
 	const { results } = await env.DB.prepare(
 		"SELECT id FROM assets WHERE deleted_at IS NOT NULL AND deleted_at <= ? ORDER BY deleted_at LIMIT ?",
 	)
@@ -55,12 +57,13 @@ export async function drainTrashPurge(env: Env): Promise<void> {
 		.all<{ id: string }>();
 	if (!results.length) {
 		await env.DB.batch([
-			env.DB.prepare("DELETE FROM trash_purge WHERE id = 1"),
+			env.DB.prepare("DELETE FROM trash_purge WHERE id = 1 AND started_at = ?").bind(row.started_at),
 			env.DB.prepare("UPDATE cache_versions SET v = v + 1 WHERE name = 'library'"),
 		]);
 		return;
 	}
-	await deleteAssetsPermanently(env, results.map((r) => r.id));
+	await deleteTrashedAssets(env, results.map((r) => r.id), row.cutoff);
+	await env.DB.prepare("UPDATE trash_purge SET progress_at = ? WHERE started_at = ?").bind(Date.now(), row.started_at).run();
 }
 
 /**
@@ -83,7 +86,7 @@ export async function startTrashPurge(env: Env): Promise<{ active: boolean; rema
 			} else {
 				// 多投一条：删完（n 正好是整批时最后一条删到 0 张）后由这条发现“没有剩余”来收尾。
 				try {
-					await enqueuePurge(env, Math.ceil(n / PURGE_BATCH) + 1);
+					await enqueuePurge(env, Math.ceil(n / PURGE_BATCH) + 1, now);
 				} catch (e) {
 					// 入队失败：撤掉刚写的状态行，避免留下一个没有队列消息、永远清不完的进行中状态。
 					await env.DB.prepare("DELETE FROM trash_purge WHERE id = 1").run();
@@ -95,4 +98,19 @@ export async function startTrashPurge(env: Env): Promise<{ active: boolean; rema
 	}
 	const current = await purgeCutoff(env);
 	return { active: Boolean(current), remaining: current ? await purgeRemaining(env, current.cutoff) : 0 };
+}
+
+export const PURGE_STALL_MS = 20 * 60_000;
+
+// Only a user action can renew a stalled run. Keep the original cutoff.
+export async function resumeTrashPurge(env: Env, run: number) {
+	const now = Date.now();
+	const row = await env.DB.prepare(
+		`UPDATE trash_purge SET started_at = ?, progress_at = ?
+		 WHERE started_at = ? AND MAX(progress_at, started_at) <= ? RETURNING cutoff`,
+	).bind(now, now, run, now - PURGE_STALL_MS).first<{ cutoff: number }>();
+	if (!row) return false;
+	const n = await purgeRemaining(env, row.cutoff);
+	await enqueuePurge(env, Math.ceil(n / PURGE_BATCH) + 1, now);
+	return true;
 }

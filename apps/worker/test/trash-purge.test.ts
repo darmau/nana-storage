@@ -1,7 +1,8 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { PURGE_BATCH } from "@nana/shared";
-import { drainTrashPurge, purgeCutoff, purgeRemaining, startTrashPurge } from "../src/trash-purge";
+import { deleteTrashedAssets } from "../src/purge";
+import { resumeTrashPurge, drainTrashPurge, purgeCutoff, purgeRemaining, startTrashPurge } from "../src/trash-purge";
 
 const id = (n: number) => `TP${String(n).padStart(24, "0")}`;
 
@@ -76,4 +77,27 @@ describe("drainTrashPurge", () => {
 		expect(rows.results.map((r) => r.id)).toEqual([id(2)]);
 		expect(await purgeCutoff(env)).toBeNull();
 	});
+});
+
+it("leaves restored objects alone even if their IDs were already selected", async () => {
+	await seed(1, 1);
+	await env.DB.prepare("UPDATE assets SET deleted_at = NULL WHERE id = ?").bind(id(1)).run();
+	expect(await deleteTrashedAssets(env, [id(1)], 2)).toBe(0);
+	expect(await env.PHOTOS.head(`o/${id(1)}/F1`)).not.toBeNull();
+});
+
+it("renews a stalled run once, ignores obsolete deliveries and preserves its cutoff", async () => {
+	await seed(1, 1);
+	await seed(2, 10);
+	await env.DB.prepare("INSERT INTO trash_purge(id,cutoff,started_at) VALUES (1,5,5)").run();
+	let sent = 0;
+	const e = { ...env, PURGE: { sendBatch: async (msgs: unknown[]) => { sent += msgs.length; } } } as unknown as Env;
+	expect(await resumeTrashPurge(e, 5)).toBe(true);
+	expect(await resumeTrashPurge(e, 5)).toBe(false);
+	expect(sent).toBe(2);
+	await drainTrashPurge(env, 5);
+	expect(await assetCount()).toBe(2);
+	await drainTrashPurge(env, (await purgeCutoff(env))!.started_at);
+	expect(await assetCount()).toBe(1);
+	expect(await env.PHOTOS.head(`o/${id(2)}/F2`)).not.toBeNull();
 });

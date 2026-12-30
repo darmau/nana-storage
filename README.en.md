@@ -10,9 +10,9 @@ Originals and thumbnails live in your own R2 bucket, and every page and file sit
 
 - **Timeline**: grouped by capture date, with a scrubber that jumps to any month. Bursts collapse into one tile. Only rows near the viewport are rendered (about 1,100 DOM nodes at most with 50,000 photos).
 - **Upload**: JPEG, HEIC, PNG, RAW and video. A HEIC + MOV pair with the same name becomes a Live Photo, and a RAW + JPEG pair becomes one item. Duplicates are detected by content and skipped.
-- **Viewing**: Live Photos play. Videos play the original when the browser can decode HEVC, and an H.264 preview otherwise. You can view EXIF data and download originals.
+- **Viewing**: Live Photos play. Videos play directly if the browser supports the stored codec. You can view EXIF data and download originals.
 - **Organizing**: folder tree, albums and favorites, plus a trash that keeps items for 30 days. Multi-select works for batch actions and zip downloads.
-- **Editing**: change capture time (with time zone), location and description; rotate, crop and blur out areas (frosted glass; covered faces are left out of People). Only thumbnails and previews change, originals are never modified.
+- **Editing**: change capture time (with time zone), location and description; rotate, crop and mask areas (frosted glass while editing, LaMa inpainting after saving, with covered faces excluded from People). Only thumbnails and previews change, originals are never modified.
 - **Search**: by file name and description, with filters for date, type, camera and favorites.
 - **Map**: photos are clustered by location. The base map comes from OpenFreeMap (worldwide, free, kept up to date), and place names follow the UI language.
 - **People**: faces are detected and grouped by person, and you can name, merge and correct the groups. This can be turned off; see [License](#license).
@@ -38,7 +38,7 @@ Browser ──> Cloudflare Access (one-time PIN by email, one allowed address)
            └─ Cron       hourly index catch-up etc., daily trash cleanup
 ```
 
-There is a single Worker. Each upload goes into a queue. A container then reads the metadata, generates the thumbnail and preview, and converts non-HEVC videos to HEVC (replacing the original; the motion part of a Live Photo is not transcoded). The results are written back to R2 and D1.
+There is a single Worker. Each upload goes into a queue. A container then reads the metadata, generates the thumbnail and preview, and converts eligible non-HEVC videos to HEVC (replacing the original; the motion part of a Live Photo is not transcoded). The results are written back to R2 and D1.
 
 ## Two design principles
 
@@ -119,7 +119,9 @@ Browser tests drive your local Chrome in headless mode and save screenshots to t
 ## Known limitations
 
 - Safari on iPhone can only upload still images. For a complete Live Photo, export the unmodified original from Photos on a Mac and upload that.
-- Only HEVC (H.265) video is stored; non-HEVC uploads are converted to HEVC. A non-HEVC video longer than 5 minutes or larger than 2 GB can't be converted in the cloud and is kept as-is.
+- Eligible non-HEVC uploads are converted to lossy HEVC and AAC. After verification the result permanently replaces the original, including for downloads. Keep a separate backup if the source encoding or metadata matters. Videos with multiple audio tracks, subtitles, HDR or high bit depth, and videos over 5 minutes or 2 GiB keep their originals.
+- Folder downloads show the total size, archive count and skipped files. Each archive contains up to 500 files. Clicking a part creates a link valid for 10 minutes. Refresh the plan if the library changes.
+- Items claimed for permanent deletion cannot be restored. After 20 minutes without progress, resume emptying the trash using the original cutoff.
 - The motion part of a Live Photo is not transcoded, so browsers that can't decode HEVC (such as Firefox) show only the still photo.
 - Videos can't be rotated yet.
 - The RAW pipeline hasn't been tested with real camera files yet.

@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "@tanstack/react-router";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, errorText } from "../api";
 import { t } from "../i18n";
-import { batch, downloadFolder, emptyTrash, invalidateLibrary } from "../library/actions";
+import { batch, downloadFolder, planFolderDownload, type FolderDownload, emptyTrash, invalidateLibrary } from "../library/actions";
 import { LibraryList } from "../library/LibraryList";
 import { armLibrarySync } from "../library/sync";
 import { FolderPicker } from "../library/Pickers";
@@ -310,6 +310,7 @@ export function FoldersPage() {
 	const unfinishedIn = (f: FolderChild) => pending?.children[f.id] ?? 0;
 	const [err, setErr] = useState<string | null>(null);
 	const [downloading, setDownloading] = useState(false);
+	const [plan, setPlan] = useState<FolderDownload | null>(null);
 	const [downloadMessage, setDownloadMessage] = useState<string | null>(null);
 	const current = data?.path.at(-1);
 	useDocumentTitle(folderId === "root" ? t.folders.title : current?.name);
@@ -358,13 +359,18 @@ export function FoldersPage() {
 		});
 	};
 	const rename = () => current && void renameFolder(current);
-	const download = async () => {
+	const download = async (part?: number) => {
 		if (!current || downloading) return;
 		setErr(null);
 		setDownloadMessage(null);
 		setDownloading(true);
 		try {
-			const r = await downloadFolder(current.id);
+			if (!part || !plan || plan.folderId !== current.id) {
+				setPlan(null);
+				setPlan(await planFolderDownload(current.id));
+				return;
+			}
+			const r = await downloadFolder(plan, part);
 			setDownloadMessage(t.actions.downloading(r.files, r.skipped));
 		} catch (e) {
 			setErr(errorText(e));
@@ -459,7 +465,19 @@ export function FoldersPage() {
 			<FolderPeople folderId={folderId} value={person} onChange={setPerson} />
 			<ListFilters type={type} setType={setType} showArchived={showArchived} setShowArchived={setShowArchived} />
 			{err && <p className="text-sm text-danger">{err}</p>}
-			{downloadMessage && <p className="text-sm text-muted">{downloadMessage}</p>}
+			{plan && plan.folderId === current?.id && (
+				<div className="space-y-2 rounded-xl bg-surface p-3 text-sm">
+					<p>{t.actions.zipPlan(plan.files, formatBytes(plan.bytes), plan.parts, plan.skipped)}</p>
+					<div className="flex max-h-48 flex-wrap gap-2 overflow-auto">
+						{Array.from({ length: plan.parts }, (_, i) => (
+							<button key={i} className="btn" disabled={downloading} onClick={() => void download(i + 1)}>
+								<IconDownload size={16} />{t.actions.zipPart(i + 1)}
+							</button>
+						))}
+					</div>
+				</div>
+			)}
+			{downloadMessage && plan?.folderId === current?.id && <p className="text-sm text-muted">{downloadMessage}</p>}
 			{/* 子文件夹的骨架只在根目录显示：下层大多没有子文件夹，先画出卡片再消失反而跳一下（照片网格有自己的骨架） */}
 			{!data && folderId === "root" && (view === "list" ? <FolderRowsSkeleton /> : <FolderCardsSkeleton />)}
 			{!!data?.children.length && view === "list" && <FolderRows folders={data.children} unfinishedIn={unfinishedIn} onMenu={folderMenu} />}
@@ -917,6 +935,26 @@ export function TrashPage() {
 	const status = useQuery(trashStatusQuery);
 	const active = status.data?.active ?? false;
 	const remaining = status.data?.remaining ?? 0;
+	const [retryable, setRetryable] = useState(false);
+	useEffect(() => {
+		setRetryable(false);
+		if (!status.data?.retryAt) return;
+		const timer = setTimeout(() => setRetryable(true), Math.max(0, status.data.retryAt - Date.now()));
+		return () => clearTimeout(timer);
+	}, [status.data?.retryAt]);
+	const resume = async () => {
+		setBusy(true);
+		try {
+			await api("/trash/resume", { method: "POST", json: { run: status.data?.run } });
+			armLibrarySync();
+		} catch (e) {
+			setResumeError(errorText(e));
+		} finally {
+			await status.refetch();
+			setBusy(false);
+		}
+	};
+	const [resumeError, setResumeError] = useState<string | null>(null);
 	const [busy, setBusy] = useState(false);
 	const empty = async () => {
 		if (!(await confirmDialog({ title: t.trash.emptyTitle, message: t.trash.emptyMessage, confirmLabel: t.actions.deleteForever, danger: true })))
@@ -942,6 +980,8 @@ export function TrashPage() {
 				<p className="flex items-start gap-2.5 rounded-2xl bg-notice px-4 py-3 text-sm">
 					<IconInfo size={18} className="mt-0.5 shrink-0 text-muted" />
 					{t.trash.emptying(remaining)}
+					{retryable && <button className="btn" disabled={busy} onClick={() => { setResumeError(null); void resume(); }}>{t.trash.resume}</button>}
+					{resumeError}
 				</p>
 			) : (
 				<p className="flex items-start gap-2.5 rounded-2xl bg-notice px-4 py-3 text-sm">
