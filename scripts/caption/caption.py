@@ -231,6 +231,28 @@ def list_folders(nana: Nana):
     walk(None, "")
 
 
+DEFAULT_TAG_FILE = Path(__file__).with_name("annotation-tags.json.local")
+
+
+def score_topics(nana, aid):
+    result = nana.request("POST", f"/api/assets/{aid}/score-topics", body={})
+    if not result["hasFingerprint"]:
+        print(f"{aid} 缺少当前版本的图片向量，无法补跑主题分类。", file=sys.stderr)
+    return result
+
+
+def result_tags(asset, selected):
+    """Report live topic matches separately from editable model output."""
+    topics = asset.get("topicTags") or []
+    if not topics and selected is None:
+        return {}
+    names = list(dict.fromkeys([*(selected or []), *(row["tag"] for row in topics)]))
+    result = {"tags": names}
+    if topics:
+        result.update(topicTags=topics, modelTags=selected or [])
+    return result
+
+
 def caption_one(nana: Nana, model: str, asset_id: str, rev: int, max_edge: int, path: str = "", extra: str = None, tags=None):
     raw = nana.request("GET", f"/api/a/{asset_id}/preview?v={rev}", raw=True)
     img = Image.open(io.BytesIO(raw)).convert("RGB")
@@ -355,6 +377,7 @@ def main():
     ap.add_argument("--prompt", default=None, help="额外追加到每条提示词里的要求，例如“这个文件夹所有图片的主角都是娜娜”")
     ap.add_argument("--clear-captions", action="store_true", help="清空本机进度库里 AI 写过的描述（只清 status=captioned 的），以便换提示词后重做")
     ap.add_argument("--clear-has-description", action="store_true", help="清空进度库里 status='has_description' 的照片描述（用户确认过的那批）")
+    ap.add_argument("--backfill-topics", action="store_true", help="仅补跑主题分类，包括已有描述的图片，不调用 Ollama")
     ap.add_argument("--tag-file", help="JSON 标签词表；启用描述重生成及标签标注模式")
     ap.add_argument("--annotation-run", default="v1", help="标注轮次名称（更改可开启新一轮）")
     ap.add_argument("--stage-only", action="store_true", help="只将标注暂存到本地进度库")
@@ -364,6 +387,8 @@ def main():
     ap.add_argument("--sync", action="store_true", help="一次性把 D1 里现有描述同步进 AI Search 语义索引（只 upload 已有文本，不生成）")
     args = ap.parse_args()
 
+    if args.backfill_topics and (args.tag_file or args.clear_captions or args.clear_has_description or args.sync or args.list_folders):
+        ap.error("--backfill-topics 不能与标注、清理、同步或列出文件夹模式同时使用")
     if args.tag_file and (args.clear_captions or args.clear_has_description or args.sync or args.list_folders):
         ap.error("--tag-file 不能与清理、同步或列出文件夹模式同时使用")
     if (args.preview_only or args.overwrite_descriptions) and not args.tag_file:
@@ -400,7 +425,7 @@ def main():
             sys.exit(2)
 
     # 确认模型已拉取
-    if not args.no_pull and not args.dry_run and not args.clear_captions and not args.clear_has_description and not args.sync and not args.list_folders:
+    if not args.backfill_topics and not args.no_pull and not args.dry_run and not args.clear_captions and not args.clear_has_description and not args.sync and not args.list_folders:
         have = {m.get("name") or m.get("model") for m in ollama.list().get("models", [])}
         if args.model not in have:
             print(f"拉取模型 {args.model} ...", file=sys.stderr)
@@ -460,7 +485,7 @@ def main():
         return
 
     log = None
-    if not args.stage_only and not args.no_log and not args.dry_run and not args.preview_only:
+    if not args.backfill_topics and not args.stage_only and not args.no_log and not args.dry_run and not args.preview_only:
         log = open(args.log, "a", encoding="utf-8")
         print(f"结果写入 {args.log}", file=sys.stderr)
 
@@ -482,7 +507,7 @@ def main():
         src = enumerate_folder(nana, fid)
 
     def already_processed(aid):
-        if args.regenerate:
+        if args.backfill_topics or args.regenerate:
             return False
         return annotated(aid) if tags is not None else is_done(aid)
 
@@ -498,6 +523,9 @@ def main():
         nana.close(); db.close()
         return
 
+    default_tags = load_tags(DEFAULT_TAG_FILE) if not args.backfill_topics and tags is None and DEFAULT_TAG_FILE.is_file() else None
+    if default_tags:
+        print(f"同时按本地词表生成标签：{DEFAULT_TAG_FILE}", file=sys.stderr)
     done = skipped_has_desc = skipped_video = failed = 0
     consecutive_failures = 0
     t0 = time.time()
@@ -508,6 +536,15 @@ def main():
         if not args.preview_only and already_processed(aid):
             continue
         try:
+            if args.backfill_topics:
+                scored = score_topics(nana, aid)
+                names = result_tags(scored, None).get("tags", [])
+                print(aid, ", ".join(names), sep="\t", flush=True)
+                done += 1
+                consecutive_failures = 0
+                if args.limit and done >= args.limit:
+                    break
+                continue
             asset = nana.request("GET", f"/api/assets/{aid}")
             if asset.get("kind") == "video" and not args.include_videos:
                 if tags is None: mark(aid, "video")
@@ -521,6 +558,16 @@ def main():
                 if log: log.close()
                 db.close(); nana.close()
                 sys.exit(2)
+            infer_tags = tags
+            if not args.preview_only and not args.stage_only and "topicTags" in asset:
+                scored = score_topics(nana, aid)
+                asset["topicTags"] = scored["topicTags"]
+                if tags is None and default_tags and "tags" in asset:
+                    # Let the classifier own bound names, even for a human negative.
+                    bound = set(scored.get("boundTags", []))
+                    infer_tags = [tag for tag in default_tags if tag not in bound] or None
+            elif tags is None and default_tags and "tags" in asset:
+                infer_tags = default_tags
             cached = None
             if tags is not None and not args.preview_only and not args.regenerate:
                 cached = db.execute(
@@ -530,7 +577,7 @@ def main():
             if cached and args.stage_only:
                 continue
             result = json.loads(cached[0]) if cached else caption_one(
-                nana, args.model, aid, rev, args.max_edge, path, args.prompt, tags
+                nana, args.model, aid, rev, args.max_edge, path, args.prompt, infer_tags
             )
             if args.stage_only:
                 db.execute("INSERT OR REPLACE INTO staged_annotations VALUES (?, ?, ?, ?, ?)",
@@ -543,7 +590,8 @@ def main():
                 if args.limit and done >= args.limit:
                     break
                 continue
-            if tags is not None:
+            output = result_tags(asset, result[1] if infer_tags is not None else None)
+            if infer_tags is not None:
                 text, selected = result
                 current = asset.get("description")
                 previous = db.execute("SELECT caption FROM done WHERE asset_id = ? AND status = 'captioned'", (aid,)).fetchone()
@@ -556,7 +604,7 @@ def main():
                 if replace:
                     payload["description"] = text
                 if args.preview_only:
-                    print(json.dumps({"id": aid, "description": text, "tags": selected, "replace_description": replace}, ensure_ascii=False), flush=True)
+                    print(json.dumps({"id": aid, "description": text, **output, "replace_description": replace}, ensure_ascii=False), flush=True)
                     done += 1
                     consecutive_failures = 0
                     if args.limit and done >= args.limit:
@@ -584,9 +632,9 @@ def main():
             # 每张改完立刻可见：控制台一行“文件名 + 描述”，结果文件一行 JSON。
             name = asset.get("file_name") or aid
             line = " ".join(text.split())  # 折成一行，方便看/查
-            print(f"{name}\t{line}" + ("\t" + ", ".join(selected) if tags is not None else ""), flush=True)
+            print(f"{name}\t{line}" + ("\t" + ", ".join(output["tags"]) if output else ""), flush=True)
             if log:
-                log.write(json.dumps({"id": aid, "file": name, "caption": text, **({"tags": selected, "description_replaced": replace} if tags is not None else {})}, ensure_ascii=False) + "\n")
+                log.write(json.dumps({"id": aid, "file": name, "caption": text, **output, **({"description_replaced": replace} if infer_tags is not None else {})}, ensure_ascii=False) + "\n")
                 if done % 20 == 0:
                     log.flush()
         except (AuthError,) as e:
@@ -599,7 +647,7 @@ def main():
             failed += 1
             consecutive_failures += 1
             print(f"失败 {aid}: {str(e)[:300]}", file=sys.stderr)
-            if tags is not None and consecutive_failures >= 10:
+            if consecutive_failures >= 10:
                 print("连续 10 张标注失败，停止本轮。检查模型、接口或词表后再续跑。", file=sys.stderr)
                 break
 

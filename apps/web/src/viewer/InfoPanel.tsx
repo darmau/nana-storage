@@ -4,7 +4,7 @@ import { Link, useNavigate } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { api, errorText } from "../api";
 import { t } from "../i18n";
-import { batch, invalidateLibrary } from "../library/actions";
+import { batch, invalidateLibrary, setSmartSetExamples } from "../library/actions";
 import { FolderPicker } from "../library/Pickers";
 import { formatBytes, formatDuration, formatTakenAt } from "../timeline/format";
 import { downloadUrl } from "./media";
@@ -78,6 +78,18 @@ export function InfoPanel({ asset, onClose, onMoved }: { asset: AssetDetail; onC
 		}
 	};
 
+	const judgeTopic = async (id: string, label: 1 | -1) => {
+		setSaving(true);
+		setError(null);
+		try {
+			await setSmartSetExamples(qc, id, [asset.id], label);
+		} catch (e) {
+			setError(errorText(e));
+		} finally {
+			setSaving(false);
+		}
+	};
+
 	const folderId = asset.folder_path?.at(-1)?.id ?? null;
 	const move = async (target: string | null) => {
 		setMoving(false);
@@ -118,6 +130,21 @@ export function InfoPanel({ asset, onClose, onMoved }: { asset: AssetDetail; onC
 
 			<DescriptionField key={asset.id} initial={asset.description ?? ""} onSave={(d) => save({ description: d })} />
 
+			{asset.topicTags?.length ? (
+				<section className="mt-4 space-y-2">
+					<h3 className="text-xs font-semibold text-muted">{t.topics.tagBinding}</h3>
+					{asset.topicTags.map((source) => (
+						<div key={source.id} className="flex flex-wrap items-center gap-2 text-xs">
+							<Link to="/search" search={{ tag: source.tag }} className="rounded-full border border-border px-2 py-1 hover:text-accent">#{source.tag}</Link>
+							<Link to="/smart-sets/$setId" params={{ setId: source.id }} search={source.confirmed ? {} : { tab: "review", order: "score" }} className="text-muted hover:text-accent">
+								{source.name} · {source.confirmed ? t.topics.confirmedTag : t.topics.autoTag}
+							</Link>
+							{!source.confirmed && <button className={small} disabled={saving} onClick={() => judgeTopic(source.id, 1)}>{t.actions.setPositive}</button>}
+							<button className={small} disabled={saving} onClick={() => judgeTopic(source.id, -1)}>{t.actions.notInTopic}</button>
+						</div>
+					))}
+				</section>
+			) : null}
 			<TagsField key={`tags-${asset.id}`} tags={asset.tags ?? []} saving={saving} onSave={(tags) => save({ tags, expectedTags: asset.tags ?? [] })} />
 			<PeopleStrip assetId={asset.id} />
 

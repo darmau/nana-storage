@@ -134,6 +134,9 @@ export interface SmartSetSummary {
 }
 /** GET /api/smart-sets/:id */
 export interface SmartSetDetail extends SmartSetSummary {
+	tag: string | null;
+	auto_threshold: number | null;
+	review_threshold: number;
 	trained_at: number | null;
 	/** 标签和分类器矛盾的样本数 */
 	conflicts: number;

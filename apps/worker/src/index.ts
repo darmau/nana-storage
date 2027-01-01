@@ -17,6 +17,7 @@ import { assetJobs, failedJobs, jobsOverview } from "./progress";
 import { purgeTrash } from "./purge";
 import { drainTrashPurge, PURGE_QUEUE } from "./trash-purge";
 import { extensionPreflight, forbidden, isSafeMutation, withExtensionCors, withSecurityHeaders } from "./security";
+import { topicTags } from "./topic-tags";
 import { library } from "./library";
 import { map } from "./map";
 import { people, recognizePendingFaces } from "./people";
@@ -94,9 +95,9 @@ api.route("/", faceRebuilds);
 
 api.get("/assets/:id", async (c) => {
 	const id = c.req.param("id");
-	// 查看器每打开一张都要读它（Live 视频的地址、信息面板），4 条查询放在一个 batch 里，一次往返。
+	// 查看器每打开一张都要读它（Live 视频的地址、信息面板），5 条查询放在一个 batch 里，一次往返。
 	// 所在文件夹的路径（从根到直接所在的文件夹），信息面板显示。移动时禁止形成环，深度上限只是保险。
-	const [assetRes, filesRes, activeRes, pathRes] = await c.env.DB.batch<Record<string, unknown>>([
+	const [assetRes, filesRes, activeRes, pathRes, topicsRes] = await c.env.DB.batch<Record<string, unknown>>([
 		c.env.DB.prepare("SELECT * FROM assets WHERE id = ?").bind(id),
 		c.env.DB.prepare("SELECT role, mime, size, original_name FROM asset_files WHERE asset_id = ? ORDER BY role").bind(id),
 		c.env.DB.prepare("SELECT COUNT(*) AS n FROM jobs WHERE asset_id = ? AND status IN ('pending','running')").bind(id),
@@ -107,12 +108,14 @@ api.get("/assets/:id", async (c) => {
 				SELECT f.id, f.parent_id, f.name, up.depth + 1 FROM folders f JOIN up ON f.id = up.parent_id WHERE up.depth < 64
 			) SELECT id, name FROM up ORDER BY depth DESC`,
 		).bind(id),
+		c.env.DB.prepare(topicTags("asset")).bind(id, id),
 	]);
 	const asset = assetRes!.results[0];
 	if (!asset) return c.json({ error: "not found" }, 404);
 	const { tags_json, ...detail } = asset;
 	return c.json({
 		...detail,
+		topicTags: topicsRes!.results,
 		tags: JSON.parse(String(tags_json ?? "[]")),
 		files: filesRes!.results,
 		jobs_active: (activeRes!.results[0]?.n as number | undefined) ?? 0,

@@ -35,6 +35,17 @@ class AnnotationTest(unittest.TestCase):
 
 
 class BatchAnnotationTest(unittest.TestCase):
+    def test_topic_tags_in_caption_and_annotation_output(self):
+        from caption import result_tags
+
+        sources = [{"id": "a", "tag": "猫", "confirmed": 1},
+                   {"id": "b", "tag": "猫", "confirmed": 0}]
+        asset = {"topicTags": sources}
+        self.assertEqual(result_tags(asset, None), {"tags": ["猫"], "modelTags": [], "topicTags": sources})
+        self.assertEqual(result_tags(asset, ["窗户", "猫"])["tags"], ["窗户", "猫"])
+        self.assertEqual(result_tags({}, None), {})
+        self.assertEqual(result_tags({}, ["窗户"]), {"tags": ["窗户"]})
+
     def test_safe_regeneration_and_resume(self):
         import contextlib
         import io
@@ -58,8 +69,11 @@ class BatchAnnotationTest(unittest.TestCase):
 
             def request(self, method, path, body=None):
                 aid = path.rsplit("/", 1)[-1]
+                if method == "POST":
+                    self.scored = getattr(self, "scored", 0) + 1
+                    return {"hasFingerprint": True, "topicTags": [{"id": "a", "tag": "猫", "confirmed": 1}], "boundTags": ["猫"]}
                 if method == "GET":
-                    return dict(assets[aid])
+                    return dict(assets[aid], topicTags=[{"id": "a", "tag": "猫", "confirmed": 1}])
                 writes.append((aid, dict(body)))
                 for key in ("description", "tags"):
                     if key in body:
@@ -79,9 +93,12 @@ class BatchAnnotationTest(unittest.TestCase):
             with patch.object(caption, "Nana", FakeNana), \
                  patch.object(caption, "enumerate_ids", lambda _: iter((aid, 0) for aid in assets)), \
                  patch.object(caption, "caption_one", return_value=("新描述", ["棉袜"])), \
-                 contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                 contextlib.redirect_stdout(io.StringIO()) as stdout, contextlib.redirect_stderr(io.StringIO()):
                 with patch("sys.argv", args + ["--preview-only", "--limit", "1"]):
                     caption.main()
+                preview = json.loads(stdout.getvalue().splitlines()[-1])
+                self.assertEqual(preview["tags"], ["棉袜", "猫"])
+                self.assertEqual(preview["modelTags"], ["棉袜"])
                 self.assertEqual(writes, [])
                 with patch("sys.argv", args + ["--stage-only"]):
                     caption.main()
@@ -107,3 +124,19 @@ class BatchAnnotationTest(unittest.TestCase):
                 self.assertEqual(writes[4][1]["expectedDescription"], "手写描述")
                 for asset in assets.values():
                     self.assertEqual(asset, {"description": "重新生成", "tags": []})
+
+                # A regular run scores topics and uses the local vocabulary in the same inference.
+                assets.clear()
+                assets["new"] = {"description": None, "tags": ["旧标签"]}
+                tag_path.write_text(json.dumps(["猫", "棉袜"]), encoding="utf-8")
+                caption.caption_one.return_value = ("新描述", ["棉袜"])
+                with patch.object(caption, "DEFAULT_TAG_FILE", tag_path), patch("sys.argv", args[:-2]):
+                    caption.main()
+                self.assertEqual(caption.caption_one.call_args.args[-1], ["棉袜"])
+                self.assertEqual(assets["new"], {"description": "新描述", "tags": ["旧标签", "棉袜"]})
+                self.assertIn("棉袜, 猫", stdout.getvalue())
+                with patch("sys.argv", args[:-2] + ["--backfill-topics"]), patch.object(caption, "score_topics", wraps=caption.score_topics) as scoring:
+                    caption.main()
+                    scoring.assert_called_once()
+                self.assertEqual(caption.caption_one.call_count, 8)
+                self.assertEqual(len(writes), 7)

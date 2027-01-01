@@ -619,3 +619,54 @@ describe("smart sets", () => {
 		expect((await SELF.fetch("http://example.com/api/duplicates")).status).toBe(403); // 没有身份
 	});
 });
+
+it("keeps topic tags separate, searchable and reversible across reviews", async () => {
+	for (let i = 71; i <= 74; i++) await seed_(i);
+	const id = (await call(env, "POST", "/smart-sets", { name: "Cats", ids: [aid(71)] })).json.id;
+	const path = "/smart-sets/" + id;
+	await env.DB.prepare("INSERT INTO smart_set_suggestions VALUES (?, ?, 0.9), (?, ?, 0.6), (?, ?, 0.4)")
+		.bind(id, aid(72), id, aid(73), id, aid(74)).run();
+	await env.DB.prepare("UPDATE assets SET tags_json = ? WHERE id = ?").bind('["cat"]', aid(71)).run();
+	const get = async (url: string) => {
+		const res = await SELF.fetch("http://example.com/api/" + url, { headers: await authHeaders() });
+		expect(res.status).toBe(200);
+		return res.json<any>();
+	};
+	const search = async () => (await get("search?tag=cat")).items.map((i: string[]) => i[0]);
+	const bind = (tag: string | null, auto: number | null) => call(env, "PUT", path + "/tag", { tag, auto, review: 0.6 });
+	expect((await bind("cat", null)).status).toBe(200);
+	expect(await search()).toEqual([aid(71)]);
+	await bind("cat", 0.9);
+	expect(await search()).toEqual([aid(72), aid(71)]);
+	expect(await get("assets/" + aid(72))).toMatchObject({ tags: [], topicTags: [{ tag: "cat", confirmed: 0 }] });
+	expect((await call(env, "GET", path + "/suggestions?pending=1")).json.items.map((i: string[]) => i[0])).toEqual([aid(73)]);
+	await call(env, "POST", path + "/examples", { ids: [aid(72)], label: -1 });
+	await call(env, "POST", path + "/examples", { ids: [aid(73)], label: 1 });
+	expect(await search()).toEqual([aid(73), aid(71)]);
+	await env.DB.batch([
+		env.DB.prepare("INSERT INTO folders (id, parent_id, name, created_at) VALUES (?, NULL, 'root', 0)").bind(aid(81)),
+		env.DB.prepare("INSERT INTO folders (id, parent_id, name, created_at) VALUES (?, ?, 'child', 0)").bind(aid(82), aid(81)),
+		env.DB.prepare("UPDATE smart_sets SET folders = ? WHERE id = ?").bind(JSON.stringify([aid(81)]), id),
+	]);
+	expect(await search()).toEqual([aid(71)]);
+	await env.DB.prepare("UPDATE assets SET folder_id = ? WHERE id = ?").bind(aid(82), aid(73)).run();
+	expect(await search()).toEqual([aid(73), aid(71)]);
+	await bind(null, null);
+	expect(await search()).toEqual([aid(71)]);
+});
+
+it("scores missing caption topics without overriding reviews or duplicating suggestions", async () => {
+	await seed_(91);
+	await seed_(92);
+	await saveFingerprint(env, aid(91), fp(randomHash(), randomVec()));
+	const weights = encodeClassifier({ w: new Float32Array(FP_DIMS), b: 4 });
+	await env.DB.prepare("INSERT INTO smart_sets (id, name, created_at, updated_at, tag, auto_threshold, weights) VALUES (?, 'Cat', 0, 0, 'cat', 0.9, ?)")
+		.bind(aid(93), weights.buffer).run();
+	const run = async (n: number) => (await call(env, "POST", "/assets/" + aid(n) + "/score-topics", {})).json;
+	expect(await run(92)).toMatchObject({ hasFingerprint: false, topicTags: [] });
+	expect(await run(91)).toMatchObject({ hasFingerprint: true, topicTags: [{ tag: "cat", confirmed: 0 }] });
+	await run(91);
+	expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM smart_set_suggestions WHERE asset_id = ?").bind(aid(91)).first("n")).toBe(1);
+	await call(env, "POST", "/smart-sets/" + aid(93) + "/examples", { ids: [aid(91)], label: -1 });
+	expect(await run(91)).toMatchObject({ topicTags: [] });
+});

@@ -717,6 +717,17 @@ export const zhCN = {
 	},
 	/** 主题（smart sets） */
 	topics: {
+		tagBinding: "主题标签",
+		confirmOnly: "仅标记正例",
+		autoTag: "自动打标签",
+		unbound: "未绑定",
+		bindingHint: "绑定后，范围内的正例会获得标签。开启自动打标签后，达到自动阈值的建议也会获得标签。到“判断”中复核，标为反例会撤销该主题的标签。清空名称并保存即可解绑，已有的普通标签不受影响。",
+		autoScore: "自动阈值",
+		reviewMinimum: "复核下限",
+		thresholdError: "复核下限不能高于自动阈值。",
+		pendingTags: "只看待复核",
+		tagScore: "分数",
+		confirmedTag: "已确认",
 		title: "主题",
 		stripNone: "还没有主题。选几张同类的照片（比如狗、汽车），在操作栏点“主题”新建。",
 		intro:

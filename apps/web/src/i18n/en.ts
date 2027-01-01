@@ -719,6 +719,17 @@ export const en: Messages = {
 		emptying: (n: number) => `Emptying trash… ${count(n, "item", "items")} remaining.`,
 	},
 	topics: {
+		tagBinding: "Topic tags",
+		confirmOnly: "Positives only",
+		autoTag: "Auto-tag",
+		unbound: "Unbound",
+		bindingHint: "In-scope positives get this tag. Auto-tagging also includes suggestions at or above the automatic threshold. Mark a photo negative in Review to remove its topic tag. Clear the name and save to unlink. Other tags stay intact.",
+		autoScore: "Auto threshold",
+		reviewMinimum: "Review minimum",
+		thresholdError: "The review minimum cannot exceed the automatic threshold.",
+		pendingTags: "Pending review only",
+		tagScore: "score",
+		confirmedTag: "Confirmed",
 		title: "Topics",
 		stripNone: "No topics yet. Select a few photos of the same kind (like dogs or cars) and tap “Topic” in the action bar.",
 		intro:

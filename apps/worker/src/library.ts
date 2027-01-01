@@ -1,3 +1,4 @@
+import { topicTags } from "./topic-tags";
 import {
 	ASSET_TYPES,
 	type AssetType,
@@ -788,7 +789,7 @@ export const LOCK_TIME = 1;
 export const LOCK_LOCATION = 2;
 export const LOCK_DESCRIPTION = 4;
 
-const TagName = z.string().trim().min(1).max(64);
+export const TagName = z.string().trim().min(1).max(64);
 const TagList = z.array(TagName).max(100);
 const canonicalTags = (tags: string[]) => JSON.stringify([...new Set(tags)].sort());
 
@@ -977,14 +978,9 @@ library.get("/search", async (c) => {
 		binds.push(...source.binds);
 	}
 	if (p.tag) {
-		if (p.q) {
-			where.push("EXISTS (SELECT 1 FROM asset_tags t WHERE t.asset_id = a.id AND t.tag = ?)");
-			binds.push(p.tag);
-		} else {
-			from = "asset_tags t CROSS JOIN assets a ON a.id = t.asset_id";
-			where.push("t.tag = ?");
-			binds.push(p.tag);
-		}
+		where.push(`a.id IN (SELECT asset_id FROM asset_tags WHERE tag = ?
+			UNION SELECT asset_id FROM (${topicTags("tag")}))`);
+		binds.push(p.tag, p.tag);
 	}
 	if (p.from) {
 		where.push("a.local_day >= ?");

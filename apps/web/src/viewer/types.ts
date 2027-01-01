@@ -21,6 +21,7 @@ export interface AssetDetail {
 	lens: string | null;
 	description: string | null;
 	tags?: string[];
+	topicTags?: { id: string; name: string; tag: string; confirmed: number }[];
 	favorite: number;
 	derived_rev: number;
 	rotation: number;

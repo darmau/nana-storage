@@ -15,10 +15,12 @@ import { IconCheck, IconClose } from "../ui/icons";
  */
 export function SmartSetReview({
 	set,
+	pending,
 	order,
 	onClose,
 	onRefresh,
 }: {
+	pending: boolean;
 	set: Pick<SmartSetDetail, "id" | "name">;
 	order: "uncertain" | "score";
 	onClose: () => void;
@@ -26,8 +28,8 @@ export function SmartSetReview({
 }) {
 	const qc = useQueryClient();
 	const review = useQuery({
-		queryKey: ["smart-sets", set.id, "review", order],
-		queryFn: () => api<Page>(`/smart-sets/${set.id}/suggestions?order=${order}`),
+		queryKey: ["smart-sets", set.id, "review", order, pending],
+		queryFn: () => api<Page>(`/smart-sets/${set.id}/suggestions?order=${order}&pending=${Number(pending)}`),
 		staleTime: 0,
 		gcTime: 0,
 	});

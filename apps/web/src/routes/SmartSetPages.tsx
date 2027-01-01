@@ -14,10 +14,11 @@ import { openContextMenu } from "../ui/ContextMenu";
 import { IconAlert, IconChart, IconChevronRight, IconClose, IconEdit, IconFolder, IconSimilar, IconTrash } from "../ui/icons";
 import { useDocumentTitle } from "../ui/title";
 import { Cover, PageActions } from "./LibraryPages";
+import { TopicTagSettings } from "./TopicTagSettings";
 import { SmartSetReview } from "./SmartSetReview";
 
 /**
- * 主题：用户标的样本（正例 / 反例）训练出一个分类器，它只负责建议。
+ * 主题：用户标的样本（正例 / 反例）训练出一个分类器，可以选择把建议转成标签。
  * 页面分三个标签：样本（维护训练数据）、判断（逐张或成批回答建议对不对）、结果（按灵敏度筛出来的照片，多选后加入相册）。
  * 标记只记录，不会马上重新训练；页头提示“更新”，点了马上重新学习并扫描全库（几秒钟），
  * 不点的话每小时的 Cron 会在标记停止变化后自动更新。
@@ -122,7 +123,7 @@ export function SmartSetPage() {
 	useDocumentTitle(info.data?.name);
 	const refresh = useMutation({ mutationFn: () => refreshSmartSet(qc, setId) });
 	const rescope = useMutation({ mutationFn: (folders: string[]) => setSmartSetFolders(qc, setId, folders) });
-	const [reviewing, setReviewing] = useState(false);
+	const [reviewing, setReviewing] = useState<"all" | "pending" | null>(null);
 	const [scoping, setScoping] = useState(false);
 	const act = async (fn: () => Promise<unknown>) => {
 		try {
@@ -186,6 +187,7 @@ export function SmartSetPage() {
 					</button>
 				</div>
 			)}
+			{d && <TopicTagSettings key={JSON.stringify([d.id, d.tag, d.auto_threshold, d.review_threshold])} d={d} />}
 			{rescope.error && <p className="text-sm text-danger">{errorText(rescope.error)}</p>}
 			{rescope.data?.suggestions != null && !rescope.isPending && <p className="text-sm text-muted">{t.topics.refreshed(rescope.data.suggestions)}</p>}
 			{d?.dirty && (
@@ -221,7 +223,7 @@ export function SmartSetPage() {
 			{view === "samples" ? (
 				<SamplesTab setId={setId} d={d} filter={search.filter} />
 			) : view === "review" ? (
-				<ReviewTab setId={setId} d={d} order={search.order} onReview={() => setReviewing(true)} />
+				<ReviewTab setId={setId} d={d} order={search.order} onReview={setReviewing} />
 			) : (
 				<ResultsTab setId={setId} d={d} search={search} />
 			)}
@@ -239,7 +241,8 @@ export function SmartSetPage() {
 				<SmartSetReview
 					set={d}
 					order={search.order === "score" ? "score" : "uncertain"}
-					onClose={() => setReviewing(false)}
+					pending={reviewing === "pending"}
+					onClose={() => setReviewing(null)}
 					onRefresh={() => refresh.mutate()}
 				/>
 			)}
@@ -369,11 +372,13 @@ function ReviewTab({
 	setId: string;
 	d: SmartSetDetail | undefined;
 	order: "score" | undefined;
-	onReview: () => void;
+	onReview: (mode: "all" | "pending") => void;
 }) {
+	const [onlyPending, setOnlyPending] = useState(false);
+	const pending = !!d?.tag && onlyPending;
 	const source: ListSource = {
-		key: ["smart-set", setId, "review", order ?? "uncertain"],
-		path: `/smart-sets/${setId}/suggestions?order=${order ?? "uncertain"}`,
+		key: ["smart-set", setId, "review", order ?? "uncertain", pending],
+		path: `/smart-sets/${setId}/suggestions?order=${order ?? "uncertain"}&pending=${Number(pending)}`,
 	};
 	const orders: { key: "score" | undefined; label: string }[] = [
 		{ key: undefined, label: t.topics.orderUncertain },
@@ -398,14 +403,17 @@ function ReviewTab({
 							</Link>
 						))}
 					</div>
-					<button className="btn-primary ml-auto" disabled={!d?.suggestions.loose} onClick={onReview}>
+					{d?.tag && <button className={chip(pending)} aria-pressed={pending} onClick={() => setOnlyPending(!pending)}>
+						{t.topics.pendingTags} · {d.review_threshold} ≤ {t.topics.tagScore}{d.auto_threshold != null && ` < ${d.auto_threshold}`}
+					</button>}
+					<button className="btn-primary ml-auto" disabled={!d?.suggestions.loose} onClick={() => onReview(pending ? "pending" : "all")}>
 						{t.topics.reviewOneByOne}
 					</button>
 				</div>
 				<p className="text-sm text-muted">{order === "score" ? t.topics.reviewScoreHint : t.topics.reviewUncertainHint}</p>
 			</div>
 			<LibraryList
-				key={`${setId}:review:${order ?? ""}`}
+				key={`${setId}:review:${order ?? ""}:${pending}`}
 				source={source}
 				context={{ kind: "smartSet", setId, view: "review" }}
 				groupByDay={false}

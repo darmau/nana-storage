@@ -28,9 +28,10 @@ import {
 	type SmartSetLevel,
 	type SmartSetMetrics,
 } from "@nana/shared";
+import { topicTags } from "./topic-tags";
 import { NO_STORE } from "./dbcache";
 import { guardStub } from "./guard";
-import { TypeParam, andType, page, typeCondition } from "./library";
+import { TagName, TypeParam, andType, page, typeCondition } from "./library";
 import type { Fingerprint } from "./processor";
 import { type Classifier, decodeClassifier, encodeClassifier, score, trainClassifier } from "./smartset-model";
 import { ITEM_COLUMNS, type ItemRow, toItem } from "./timeline";
@@ -230,9 +231,12 @@ function insertPairs(env: Env, pairs: [string, string][]): D1PreparedStatement[]
  * 新照片处理完：用每个训练过的主题（最多 SMART_SET_MAX 个）打一次分，够像的进“建议”。不读全库。
  * 指定了范围的主题只在照片位于范围里（某个范围文件夹是它的文件夹或上级）时打分。
  */
-async function scoreForSmartSets(env: Env, assetId: string, embedding: Int8Array) {
-	const { results } = await env.DB.prepare("SELECT id, weights, folders FROM smart_sets WHERE weights IS NOT NULL LIMIT ?")
-		.bind(SMART_SET_MAX)
+async function scoreForSmartSets(env: Env, assetId: string, embedding: Int8Array, fillMissing = false) {
+	const missing = fillMissing ? `AND tag IS NOT NULL
+		AND NOT EXISTS (SELECT 1 FROM smart_set_examples e WHERE e.set_id = s.id AND e.asset_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM smart_set_suggestions g WHERE g.set_id = s.id AND g.asset_id = ?)` : "";
+	const { results } = await env.DB.prepare(`SELECT id, weights, folders FROM smart_sets s WHERE weights IS NOT NULL ${missing} LIMIT ?`)
+		.bind(...(fillMissing ? [assetId, assetId] : []), SMART_SET_MAX)
 		.all<{ id: string; weights: ArrayBuffer; folders: string | null }>();
 	let ancestors: Set<string> | null = null;
 	if (results.some((s) => s.folders !== null)) {
@@ -257,7 +261,7 @@ async function scoreForSmartSets(env: Env, assetId: string, embedding: Int8Array
 	await env.DB.batch(
 		hits.map((h) =>
 			env.DB.prepare(
-				`INSERT OR REPLACE INTO smart_set_suggestions (set_id, asset_id, score)
+				`INSERT OR ${fillMissing ? "IGNORE" : "REPLACE"} INTO smart_set_suggestions (set_id, asset_id, score)
 				 SELECT ?1, ?2, ?3 WHERE NOT EXISTS (SELECT 1 FROM smart_set_examples WHERE set_id = ?1 AND asset_id = ?2)`,
 			).bind(h.id, assetId, h.score),
 		),
@@ -621,6 +625,24 @@ similar.post("/duplicates/unignore", async (c) => {
 const MISSING_FP = `FROM assets a LEFT JOIN asset_fp f ON f.asset_id = a.id AND f.model = '${FP_MODEL_VER}'
 	WHERE ${VISIBLE} AND f.asset_id IS NULL`;
 
+// Older imports may predate a binding or fall outside a refresh's top suggestions.
+similar.post("/assets/:id/score-topics", async (c) => {
+	const id = c.req.param("id");
+	const row = await c.env.DB.prepare(
+		`SELECT f.embedding FROM assets a LEFT JOIN asset_fp f ON f.asset_id = a.id AND f.model = ?
+		 WHERE a.id = ? AND ${VISIBLE}`,
+	).bind(FP_MODEL_VER, id).first<{ embedding: ArrayBuffer | null }>();
+	if (!row) return c.json({ error: "not found" }, 404);
+	const embedding = row.embedding && asInt8(row.embedding);
+	const hasFingerprint = !!embedding && embedding.length === FP_DIMS && embedding.some((v) => v !== 0);
+	if (hasFingerprint) await scoreForSmartSets(c.env, id, embedding, true);
+	const [matches, bound] = await c.env.DB.batch<{ tag: string }>([
+		c.env.DB.prepare(topicTags("asset")).bind(id, id),
+		c.env.DB.prepare("SELECT DISTINCT tag FROM smart_sets WHERE tag IS NOT NULL"),
+	]);
+	return c.json({ hasFingerprint, topicTags: matches!.results, boundTags: bound!.results.map((r) => r.tag) });
+});
+
 similar.get("/fingerprints/status", async (c) => {
 	const [total, missing] = await c.env.DB.batch<{ n: number }>([
 		c.env.DB.prepare(`SELECT COUNT(*) AS n FROM assets a WHERE ${VISIBLE}`),
@@ -975,7 +997,7 @@ similar.get("/smart-sets/:id", async (c) => {
 	const id = c.req.param("id");
 	const { strict, normal, loose } = SMART_SET_SENSITIVITY;
 	const row = await c.env.DB.prepare(
-		`SELECT ${SET_COLUMNS}, s.metrics,
+		`SELECT ${SET_COLUMNS}, s.metrics, s.tag, s.auto_threshold, s.review_threshold,
 			(SELECT COUNT(*) FROM smart_set_examples e JOIN assets a ON a.id = e.asset_id WHERE e.set_id = s.id AND ${CONFLICT} AND ${VISIBLE}) AS conflicts,
 			(SELECT COUNT(*) FROM smart_set_examples e WHERE e.set_id = s.id AND e.created_at > COALESCE(s.trained_at, 0)) AS changed
 		 FROM smart_sets s WHERE s.id = ?2`,
@@ -1019,6 +1041,20 @@ similar.get("/smart-sets/:id", async (c) => {
 		suggestions: Object.fromEntries(LEVELS.map((k) => [k, l[k] ?? 0])),
 		reviewed: Object.fromEntries(LEVELS.map((k) => [k, { n: r[`${k}_n`] ?? 0, yes: r[`${k}_yes`] ?? 0 }])),
 	});
+});
+
+const threshold = z.number().min(SMART_SET_SUGGEST_FLOOR).max(1);
+similar.put("/smart-sets/:id/tag", async (c) => {
+	const config = z.object({
+		tag: TagName.nullable(),
+		auto: threshold.nullable(),
+		review: threshold,
+	}).refine((v) => v.auto === null || (v.tag !== null && v.review <= v.auto)).parse(await c.req.json());
+	const result = await c.env.DB.prepare(
+		"UPDATE smart_sets SET tag = ?, auto_threshold = ?, review_threshold = ?, updated_at = ? WHERE id = ?",
+	).bind(config.tag, config.auto, config.review, Date.now(), c.req.param("id")).run();
+	if (!result.meta.changes) return c.json({ error: "not found" }, 404);
+	return c.json({ ok: true });
 });
 
 /**
@@ -1179,11 +1215,14 @@ similar.get("/smart-sets/:id/examples", async (c) => {
 similar.get("/smart-sets/:id/suggestions", async (c) => {
 	const offset = Offset(c);
 	const min = MinScore(c.req.query("min"), SMART_SET_SUGGEST_FLOOR);
+	const pending = c.req.query("pending") === "1"
+		? " AND EXISTS (SELECT 1 FROM smart_sets s WHERE s.id = g.set_id AND s.tag IS NOT NULL AND g.score >= s.review_threshold AND (s.auto_threshold IS NULL OR g.score < s.auto_threshold))"
+		: "";
 	const order = c.req.query("order") === "uncertain" ? `ABS(g.score - ${SMART_SET_SENSITIVITY.normal}), a.id` : "g.score DESC, a.id";
 	const scope = await scopeOfSet(c.env, c.req.param("id"));
 	const { results } = await c.env.DB.prepare(
 		`SELECT ${ITEM_COLUMNS}, g.score FROM smart_set_suggestions g JOIN assets a ON a.id = g.asset_id
-		 WHERE g.set_id = ? AND g.score >= ? AND ${VISIBLE}${scope === null ? "" : IN_SCOPE("?")} ORDER BY ${order} LIMIT ? OFFSET ?`,
+		 WHERE g.set_id = ? AND g.score >= ? AND ${VISIBLE}${pending}${scope === null ? "" : IN_SCOPE("?")} ORDER BY ${order} LIMIT ? OFFSET ?`,
 	)
 		.bind(c.req.param("id"), min, ...(scope === null ? [] : [scope]), PAGE + 1, offset)
 		.all<ItemRow & { score: number }>();
