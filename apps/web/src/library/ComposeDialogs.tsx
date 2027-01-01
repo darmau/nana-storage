@@ -1,6 +1,7 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { COMPOSE_MAX_EDGE, COMPOSE_MAX_PIXELS, COMPOSE_MIN_PIECE_PX, COMPOSE_SPLIT_MAX, COMPOSE_STITCH_MAX, type ComposeDirection } from "@nana/shared";
 import { useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { api, errorText } from "../api";
 import { fmtNumber } from "../i18n/format";
 import { t } from "../i18n";
@@ -236,6 +237,43 @@ const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").match
 /** 均分成 n 块的切线。 */
 const evenCuts = (n: number) => Array.from({ length: n - 1 }, (_, i) => (i + 1) / n);
 
+type CutDrag = { pointerId: number; index: number; clientX: number; clientY: number };
+
+function CutLoupe({ image, drag, vertical, cut }: { image: HTMLImageElement; drag: CutDrag; vertical: boolean; cut: number }) {
+	const canvas = useRef<HTMLCanvasElement>(null);
+	const size = Math.min(144, window.innerWidth - 16, window.innerHeight - 16);
+	const pixels = Math.round(size * window.devicePixelRatio);
+	const { clientX, clientY } = drag;
+	const left = Math.max(8, Math.min(window.innerWidth - size - 8, clientX - size / 2));
+	const preferredTop = clientY >= size + 36 ? clientY - size - 28 : clientY + 28;
+	const top = Math.max(8, Math.min(window.innerHeight - size - 8, preferredTop));
+
+	useLayoutEffect(() => {
+		const ctx = canvas.current?.getContext("2d");
+		if (!ctx) return;
+		const rect = image.getBoundingClientRect();
+		// 沿切线跟随指针，另一轴以受最小块尺寸限制后的实际切线为准。
+		const x = vertical ? Math.max(0, Math.min(rect.width, clientX - rect.left)) : cut * rect.width;
+		const y = vertical ? cut * rect.height : Math.max(0, Math.min(rect.height, clientY - rect.top));
+		const zoom = (4 * pixels) / size;
+		ctx.clearRect(0, 0, pixels, pixels);
+		ctx.drawImage(image, pixels / 2 - x * zoom, pixels / 2 - y * zoom, rect.width * zoom, rect.height * zoom);
+	}, [image, vertical, cut, clientX, clientY, pixels, size]);
+
+	// 弹窗可滚动，挂到 body 避免被弹窗边缘裁掉。
+	return createPortal(
+		<div
+			aria-hidden="true"
+			className="pointer-events-none fixed z-[70] flex items-center justify-center overflow-hidden rounded-full bg-surface shadow-xl ring-2 ring-white"
+			style={{ left, top, width: size, height: size }}
+		>
+			<canvas ref={canvas} width={pixels} height={pixels} className="h-full w-full" />
+			<div className={`absolute bg-accent shadow-[0_0_0_1px_rgb(0_0_0/0.4)] ${vertical ? "h-px w-full" : "h-full w-px"}`} />
+		</div>,
+		document.body,
+	);
+}
+
 /** 切割：选方向和块数（先均分），切线可以拖动。 */
 export function SplitDialog({ id, onClose, onConfirm }: { id: string; onClose: () => void; onConfirm: (direction: ComposeDirection, cuts: number[]) => void }) {
 	const detail = useQuery(detailQuery(id));
@@ -247,7 +285,8 @@ export function SplitDialog({ id, onClose, onConfirm }: { id: string; onClose: (
 	const vertical = dir === "vertical";
 	const [cuts, setCuts] = useState(() => evenCuts(2));
 	const box = useRef<HTMLDivElement>(null);
-	const dragging = useRef<number | null>(null);
+	const [image, setImage] = useState<HTMLImageElement | null>(null);
+	const [drag, setDrag] = useState<CutDrag | null>(null);
 
 	const length = dims ? (vertical ? dims[1] : dims[0]) : 0;
 	// 每块至少 COMPOSE_MIN_PIECE_PX（和服务端一样按取整后的像素算），拖动时给相邻切线留出这么多
@@ -257,11 +296,18 @@ export function SplitDialog({ id, onClose, onConfirm }: { id: string; onClose: (
 	const pieces = px.slice(1).map((p, i) => p - px[i]!);
 	const tooSmall = pieces.some((p) => p < COMPOSE_MIN_PIECE_PX);
 
-	const setCount = (n: number) => setCuts(evenCuts(Math.min(COMPOSE_SPLIT_MAX, Math.max(2, n))));
+	const setCount = (n: number) => {
+		setDrag(null);
+		setCuts(evenCuts(Math.min(COMPOSE_SPLIT_MAX, Math.max(2, n))));
+	};
+	const endDrag = (e: React.PointerEvent) => {
+		if (drag?.pointerId === e.pointerId) setDrag(null);
+	};
 	const onMove = (e: React.PointerEvent) => {
-		const i = dragging.current;
-		const rect = box.current?.getBoundingClientRect();
-		if (i === null || !rect) return;
+		if (!drag || drag.pointerId !== e.pointerId || !box.current) return;
+		const i = drag.index;
+		setDrag({ ...drag, clientX: e.clientX, clientY: e.clientY });
+		const rect = box.current.getBoundingClientRect();
 		const f = vertical ? (e.clientY - rect.top) / rect.height : (e.clientX - rect.left) / rect.width;
 		const lo = (i === 0 ? 0 : cuts[i - 1]!) + gap;
 		const hi = (i === cuts.length - 1 ? 1 : cuts[i + 1]!) - gap;
@@ -302,10 +348,14 @@ export function SplitDialog({ id, onClose, onConfirm }: { id: string; onClose: (
 						className="relative touch-none select-none"
 						style={{ width: `min(100%, calc(50dvh * ${dims[0]} / ${dims[1]}))`, aspectRatio: `${dims[0]} / ${dims[1]}` }}
 						onPointerMove={onMove}
-						onPointerUp={() => (dragging.current = null)}
-						onPointerCancel={() => (dragging.current = null)}
+						onPointerUp={endDrag}
+						onPointerCancel={endDrag}
+						onLostPointerCapture={endDrag}
 					>
-						<img src={previewUrl(a.id, a.derived_rev)} alt="" className="h-full w-full" draggable={false} />
+						<img src={previewUrl(a.id, a.derived_rev)} onLoad={(e) => setImage(e.currentTarget)} alt="" className="h-full w-full" draggable={false} />
+						{drag && image ? (
+							<CutLoupe image={image} drag={drag} vertical={vertical} cut={cuts[drag.index]!} />
+						) : null}
 						{pieces.map((p, i) => (
 							<span
 								key={`n${i}`}
@@ -327,7 +377,8 @@ export function SplitDialog({ id, onClose, onConfirm }: { id: string; onClose: (
 								className={`absolute flex items-center justify-center ${vertical ? "inset-x-0 h-6 -translate-y-1/2 cursor-row-resize" : "inset-y-0 w-6 -translate-x-1/2 cursor-col-resize"}`}
 								style={vertical ? { top: `${c * 100}%` } : { left: `${c * 100}%` }}
 								onPointerDown={(e) => {
-									dragging.current = i;
+									if (drag || e.button !== 0) return;
+									setDrag({ index: i, pointerId: e.pointerId, clientX: e.clientX, clientY: e.clientY });
 									box.current?.setPointerCapture(e.pointerId);
 								}}
 								onKeyDown={(e) => {
