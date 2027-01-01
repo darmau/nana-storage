@@ -1,6 +1,7 @@
 #!/bin/sh
 # 容器冒烟测试：在 apps/processor 下运行 sh test/smoke.sh
 set -e
+docker run --rm --platform linux/amd64 --network none -v "$PWD/test:/app/test:ro" nana-processor:dev node --test /app/test/compress-smoke.mjs
 OUT=${TMPDIR:-/tmp}/nana-proc-smoke; mkdir -p "$OUT"
 docker rm -f nana-proc-test >/dev/null 2>&1 || true
 docker run -d --rm --platform linux/amd64 -p 18080:8080 --name nana-proc-test nana-processor:dev >/dev/null

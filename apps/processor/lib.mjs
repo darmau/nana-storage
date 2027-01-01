@@ -893,7 +893,7 @@ async function vipsNumber(args) {
 }
 
 /** 两边缩到同一个尺寸、转成 8 位 sRGB 再逐像素比对；带 Alpha 的先预乘，避免全透明区域无意义的 RGB 差异造成误报。 */
-async function verifySimilar(inputPath, outPath, width, height, maxDiff, dir) {
+async function pixelDiff(inputPath, outPath, width, height, dir) {
 	const [a, b, a8, b8, as, bs, ap, bp, d, e] = ["cmp-a.v", "cmp-b.v", "cmp-a8.v", "cmp-b8.v", "cmp-as.v", "cmp-bs.v", "cmp-ap.v", "cmp-bp.v", "cmp-d.v", "cmp-e.v"].map(
 		(n) => join(dir, n),
 	);
@@ -918,12 +918,11 @@ async function verifySimilar(inputPath, outPath, width, height, maxDiff, dir) {
 	}
 	await run("vips", ["subtract", ca, cb, d], { timeoutMs: 30_000 });
 	await run("vips", ["abs", d, e], { timeoutMs: 30_000 });
-	const diff = await vipsNumber(["avg", e]);
-	if (!(diff <= maxDiff)) throw new Error(`compressed image differs too much (${diff.toFixed(2)})`);
+	return vipsNumber(["avg", e]);
 }
 
 /**
- * 原图压缩：JPEG / PNG / 已处理过的 WebP 一律编码成 quality 对应的有损 WebP，不因为节省不足而跳过。
+ * 原图压缩：JPEG / PNG / 已处理过的 WebP 优先编码成 quality 对应的有损 WebP，色差超限时改用无损 WebP，不因为节省不足而跳过。
  * 编码时去掉元数据，再用 exiftool 从原文件复制 EXIF（含 MakerNote）、XMP、ICC、IPTC 等所有可写元数据；
  * 缩小时同步改 EXIF 的 PixelX/YDimension。透明通道保留。maxEdge 是长边上限，只有超过才缩小，绝不放大。
  * 尺寸都是文件里存的方向（没按 Orientation 转）。
@@ -978,29 +977,40 @@ export async function compressTask(input, dir, { quality, maxBytes, maxDiff, max
 
 	onStep("encode");
 	const outPath = join(dir, "compressed.webp");
-	const opts = `Q=${quality},keep=none`;
+	// 以实际送入编码器的像素为基准，避免把缩放滤波的差异（甚至把小图放大）算成编码损失。
+	const reference = size ? join(dir, "resized.v") : input.path;
 	if (size) {
-		// 精确的目标尺寸（--size force，长宽比的误差不到 1 像素）；不按 Orientation 转，方向标签原样复制
-		await run("vips", ["thumbnail", input.path, `${outPath}[${opts}]`, String(size.width), "--height", String(size.height), "--size", "force", "--no-rotate"], {
+		await run("vips", ["thumbnail", input.path, reference, String(size.width), "--height", String(size.height), "--size", "force", "--no-rotate"], {
 			timeoutMs: 150_000,
 		});
-	} else {
-		await run("vips", ["copy", input.path, `${outPath}[${opts}]`], { timeoutMs: 150_000 });
 	}
 	const copyMeta = ["-overwrite_original", "-TagsFromFile", input.path, "-all:all", "-icc_profile"];
 	if (size) copyMeta.push("-n", `-EXIF:ExifImageWidth=${size.width}`, `-EXIF:ExifImageHeight=${size.height}`);
 	copyMeta.push(outPath);
-	await run("exiftool", copyMeta, { timeoutMs: 60_000 });
-	const out = await readFile(outPath);
+	const encode = async (opts) => {
+		await run("vips", ["copy", reference, `${outPath}[${opts},keep=none]`], { timeoutMs: 150_000 });
+		await run("exiftool", copyMeta, { timeoutMs: 60_000 });
+		const out = await readFile(outPath);
 
-	onStep("verify");
-	if (out.toString("ascii", 0, 4) !== "RIFF" || out.toString("ascii", 8, 12) !== "WEBP") throw new Error("compression did not produce WebP");
-	if ((await header(outPath, "width")) !== target.width || (await header(outPath, "height")) !== target.height) {
-		throw new Error("compressed image does not match the target dimensions");
+		onStep("verify");
+		if (out.toString("ascii", 0, 4) !== "RIFF" || out.toString("ascii", 8, 12) !== "WEBP") throw new Error("compression did not produce WebP");
+		if ((await header(outPath, "width")) !== target.width || (await header(outPath, "height")) !== target.height) {
+			throw new Error("compressed image does not match the target dimensions");
+		}
+		// 完整解码和像素比对会同时检查透明通道，避免 WebP 转换把透明区域变成纯色。
+		await run("vips", ["avg", `${outPath}[fail_on=warning]`], { timeoutMs: 120_000 });
+		const diff = await pixelDiff(reference, outPath, target.width, target.height, dir);
+		return { out, diff };
+	};
+	let result = await encode(`Q=${quality}`);
+	// 有损 WebP 的色度子采样会破坏细密彩色边缘，即使 Q=100 也无法避免。只重试一次，仍执行全部校验。
+	if (Number.isFinite(result.diff) && result.diff > maxDiff) {
+		onStep("encode");
+		result = null; // 重试前释放第一次编码的 Buffer
+		result = await encode("lossless=true,Q=40");
 	}
-	// 完整解码和像素比对会同时检查透明通道，避免 WebP 转换把透明区域变成纯色。
-	await run("vips", ["avg", `${outPath}[fail_on=warning]`], { timeoutMs: 120_000 });
-	await verifySimilar(input.path, outPath, width, height, maxDiff, dir);
+	const { out, diff } = result;
+	if (!(diff <= maxDiff)) throw new Error(`compressed image differs too much (${diff.toFixed(2)})`);
 	if (parsed) {
 		const [before, after] = await Promise.all([exif(input.path), exif(outPath)]);
 		const changed = COMPRESS_SAME_TAGS.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));

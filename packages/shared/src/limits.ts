@@ -305,7 +305,7 @@ export const FACE_REVIEW_MAX = 30;
 // ---------------------------------------------------------------- 原图压缩（整理 › 原图压缩，src/compress.ts）
 
 /**
- * JPEG / PNG 原件统一转成这个质量的有损 WebP，保留透明通道和 libvips 能写回的元数据。
+ * JPEG / PNG 原件优先转成这个质量的有损 WebP，色差超限时改用无损 WebP，保留透明通道和 libvips 能写回的元数据。
  * 已经压缩过的 WebP 选了更小的长边时也可以再次处理。一律替换原文件，不因为体积变小得不够多而跳过。
  */
 export const COMPRESS_QUALITY = 92;
@@ -320,8 +320,8 @@ export const COMPRESS_BATCH_MAX = 500;
  * 每张 1 次容器调用，一般 3–20 秒；总量受月度费用上限约束。
  */
 export const COMPRESS_TIMEOUT_MS = 3 * 60_000;
-/** 压缩后的图和原图缩到长边 1024 后，逐像素平均差值（0–255）超过它就当作出错（任务失败，原图不动）。Q92 通常在 0.5 以下。 */
-export const COMPRESS_MAX_DIFF = 2;
+/** 压缩后的图和编码前的图（已按要求缩放）缩到长边 1024 后，逐像素平均差值（0–255）超过它时重试无损编码，仍超限则保留原图。Q92 通常在 0.5 以下。 */
+export const COMPRESS_MAX_DIFF = 5;
 /**
  * 压缩时可以指定任意长边上限：原图长边超过它就等比例缩小，否则保持原始分辨率，绝不放大。
  * 已经压缩过或上次不值得压缩的照片，选了更小的长边也能再处理；assets.width / height 和 EXIF 尺寸一起更新。
