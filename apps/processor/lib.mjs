@@ -898,15 +898,34 @@ function captureTime(value) {
 		.replace(/Z$/, "+00:00");
 }
 
-async function sameCaptureTime(inputPath, outPath, before, after) {
-	if (captureTime(before) === captureTime(after)) return true;
-	if (!before || after != null) return false;
-	// JPEG 的 IPTC 日期 + 时间可合成 DateTimeOriginal。WebP 不存 IPTC，只接受等价且保留下来的 XMP。
-	const { out } = await exiftool(["-json", "-n", "-G1", "-DateTimeOriginal", "-XMP:DateCreated", inputPath, outPath], 30_000);
-	const [src, dst] = JSON.parse(out);
-	if (src?.["Composite:DateTimeOriginal"] !== before || src["ExifIFD:DateTimeOriginal"] != null) return false;
+async function captureTags(path) {
+	const { out } = await exiftool(["-json", "-n", "-G1", "-DateTimeOriginal", "-XMP:DateCreated", "-XMP:SubSecTimeOriginal", path], 30_000);
+	const [tags] = JSON.parse(out);
+	if (!tags || tags.Error) throw new Error("cannot read capture time metadata");
+	return tags;
+}
+
+function needsIptcTime(tags, before) {
+	if (!tags || tags["Composite:DateTimeOriginal"] !== before ||
+		tags["ExifIFD:DateTimeOriginal"] != null || tags["XMP-exif:DateTimeOriginal"] != null) return false;
+	const xmp = captureTime(tags["XMP-photoshop:DateCreated"]);
+	if (xmp == null) return true;
+	// 仅当日期和时分秒一致而 XMP 缺时区时，另存带时区的 IPTC 时间。已有时区冲突仍交给校验拒绝。
+	const iptc = captureTime(before);
+	return typeof xmp === "string" && /[+-]\d\d:\d\d$/.test(iptc) &&
+		xmp.replace(/\.\d+$/, "") === iptc.slice(0, -6);
+}
+
+async function sameCaptureTime(src, outPath, before, after) {
+	if (!src) return captureTime(before) === captureTime(after);
+	const dst = await captureTags(outPath);
+	// 两个 XMP 字段可能本来就不一致，分别核对，不能用一个推导或覆盖另一个。
 	const original = captureTime(src["XMP-photoshop:DateCreated"]);
-	if (typeof original !== "string" || original !== captureTime(dst?.["XMP-photoshop:DateCreated"])) return false;
+	if (original !== captureTime(dst["XMP-photoshop:DateCreated"])) return false;
+	if (src["XMP-exif:SubSecTimeOriginal"] !== dst["XMP-exif:SubSecTimeOriginal"]) return false;
+	if (captureTime(before) === captureTime(after)) return true;
+	if (!before || after != null || src["Composite:DateTimeOriginal"] !== before ||
+		src["ExifIFD:DateTimeOriginal"] != null || typeof original !== "string") return false;
 	// IPTC 只精确到秒。XMP 可更精确，但复制前后的亚秒必须完全相同。
 	return original === captureTime(before) || original.replace(/(\d\d:\d\d:\d\d)\.\d+(?=Z|[+-]|$)/, "$1") === captureTime(before);
 }
@@ -1054,23 +1073,22 @@ export async function compressTask(input, dir, { quality, maxBytes, maxDiff, max
 	// 合成的 SubSecDateTimeOriginal 反写时可能删除原始亚秒字段，只复制实际存储的标签。
 	const copyMeta = ["-overwrite_original", "-TagsFromFile", input.path, "-all:all", "--Composite:all", "-icc_profile"];
 	const before = parsed ? await exif(input.path) : null;
-	if (before?.DateTimeOriginal && before.TimeCreated) {
-		// WebP 不支持 IPTC。只有合成拍摄时间且没有 XMP 创建时间时，显式迁移到 XMP-exif，连同时区一起读回校验。
-		const { out } = await exiftool(["-json", "-n", "-G1", "-DateTimeOriginal", "-XMP:DateCreated", input.path], 30_000);
-		const [tags] = JSON.parse(out);
-		if (
-			tags?.["Composite:DateTimeOriginal"] === before.DateTimeOriginal &&
-			tags["ExifIFD:DateTimeOriginal"] == null &&
-			tags["XMP-exif:DateTimeOriginal"] == null &&
-			tags["XMP-photoshop:DateCreated"] == null
-		) copyMeta.push("-XMP-exif:DateTimeOriginal<Composite:DateTimeOriginal");
-	}
+	// 逐字段复制会漏掉 XMP-exif 中的非标准亚秒标签，JPEG 的 XMP 按整块保留。
+	if (before) copyMeta.push("-XMP");
+	const tags = before?.DateTimeOriginal && before.TimeCreated ? await captureTags(input.path) : null;
+	const migrateTime = needsIptcTime(tags, before?.DateTimeOriginal);
 	if (size) copyMeta.push("-n", `-EXIF:ExifImageWidth=${size.width}`, `-EXIF:ExifImageHeight=${size.height}`);
 	copyMeta.push(outPath);
 	const encode = async (lossless) => {
 		const opts = lossless ? "lossless=true,Q=40" : `Q=${quality}`;
 		await run("vips", ["copy", reference, `${outPath}[${opts},keep=none]`], { timeoutMs: 150_000 });
 		await run("exiftool", copyMeta, { timeoutMs: 60_000 });
+		// 同一条命令里整块 XMP 会覆盖单字段写入，迁移需在复制之后执行。
+		if (migrateTime) {
+			await run("exiftool", [
+				"-overwrite_original", "-n", "-TagsFromFile", input.path, "-XMP-exif:DateTimeOriginal<Composite:DateTimeOriginal", outPath,
+			], { timeoutMs: 60_000 });
+		}
 		const out = await readFile(outPath);
 
 		onStep("verify");
@@ -1100,7 +1118,7 @@ export async function compressTask(input, dir, { quality, maxBytes, maxDiff, max
 	if (before) {
 		const after = await exif(outPath);
 		const changed = COMPRESS_SAME_TAGS.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
-		if (!(await sameCaptureTime(input.path, outPath, before.DateTimeOriginal, after.DateTimeOriginal))) changed.unshift("DateTimeOriginal");
+		if (!(await sameCaptureTime(tags, outPath, before.DateTimeOriginal, after.DateTimeOriginal))) changed.unshift("DateTimeOriginal");
 		if (changed.length) throw new Error(`metadata changed: ${changed.join(", ")}`);
 	}
 

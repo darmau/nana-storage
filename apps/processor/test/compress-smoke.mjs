@@ -61,6 +61,8 @@ for (const [name, tags, expected, xmpTime] of [
 	["redundant PM suffix with subseconds", ["-n", "-EXIF:DateTimeOriginal=2000:01:01 13:23:45下午", "-EXIF:SubSecTimeOriginal=42"], "42"],
 	["preserve subseconds", ["-EXIF:DateTimeOriginal=2000:01:01 13:23:45", "-EXIF:SubSecTimeOriginal=42"], "42"],
 	["IPTC only with time zone", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:45-04:00"], null, "2000:01:01 01:23:45-04:00"],
+	["IPTC offset missing in fractional XMP", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00+00:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:00.456"], null, "2000:01:01 01:23:00+00:00"],
+	["different IPTC and XMP seconds", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00-04:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:01.456"], false],
 	["equivalent UTC offsets", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:45+00:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:45Z"], null],
 	["IPTC with equivalent XMP", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00-04:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23-04:00"], null],
 	["IPTC with finer XMP precision", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00-04:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:00.123-04:00"], null],
@@ -100,6 +102,29 @@ test("lossless JPEG fallback compares full pixels despite decoder-specific thumb
 		});
 		assert.equal(steps.filter((step) => step === "verify").length, 2);
 		assert.ok((await pixelDiff(path, outPath, 2304, 128, dir)) > 0);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
+test("preserve independent XMP subsecond values even if they disagree", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "compress-"));
+	try {
+		const path = join(dir, "input.jpg");
+		const xmp = join(dir, "metadata.xmp");
+		await writeFile(xmp, `<x:xmpmeta xmlns:x="adobe:ns:meta/">
+			<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+				<rdf:Description rdf:about="" xmlns:exif="http://ns.adobe.com/exif/1.0/"
+					xmlns:photoshop="http://ns.adobe.com/photoshop/1.0/"
+					exif:SubSecTimeOriginal="042" photoshop:DateCreated="2000-01-01T01:23:00.456"/>
+			</rdf:RDF></x:xmpmeta>`);
+		execFileSync("vips", ["black", path, "64", "64", "--bands", "3"]);
+		execFileSync("exiftool", ["-overwrite_original", "-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00", `-XMP<=${xmp}`, path]);
+		const { outPath } = await compressTask({ path, size: (await readFile(path)).length }, dir, {
+			quality: 92, maxBytes: 1000000, maxDiff: 5, maxEdge: 32,
+		});
+		const tags = execFileSync("exiftool", ["-n", "-s3", "-SubSecTimeOriginal", "-XMP:DateCreated", outPath]).toString().trim();
+		assert.equal(tags, "042\n2000:01:01 01:23:00.456");
 	} finally {
 		await rm(dir, { recursive: true, force: true });
 	}
