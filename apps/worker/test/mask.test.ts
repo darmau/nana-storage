@@ -1,7 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FACE_DIMS, FACE_MODEL_VER, MASK_MAX_POINTS, decodeMask, encodeMask, maskCoverage, rotatePoint } from "@nana/shared";
-import { guardStub } from "../src/guard";
 import { handleJobMessage, handlers } from "../src/jobs";
 import { FACE_STATE, people, saveFaces } from "../src/people";
 import { type ProcessorLike, rotateAsset } from "../src/process";
@@ -40,7 +39,6 @@ const OVER_FACE = encodeMask([{ r: 0.06, p: [0.42, 0.37, 0.48, 0.37] }])!;
 const CORNER = encodeMask([{ r: 0.02, p: [0.05, 0.05] }])!;
 
 beforeEach(async () => {
-	await guardStub(env).reset();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM face_rejects"),
 		env.DB.prepare("DELETE FROM faces"),

@@ -30,28 +30,13 @@ export interface PurgeMessage {
 	run?: number;
 }
 
-export type GuardMetric = "containerSeconds" | "jobs" | "uploadBytes";
+export type UsageMetric = "containerSeconds" | "jobs";
 
-export interface GuardStatus {
-	day: string;
-	tripped: boolean;
-	trippedReason: string | null;
-	trippedAt: number | null;
-	/** 因为同一条目一小时内反复处理而熔断时，是哪一个条目；其他原因为 null。 */
-	trippedAssetId: string | null;
-	/** 今天（UTC）的用量，只记账，不限制。 */
-	usage: Record<GuardMetric, number>;
+export interface UsageStatus {
 	/** 本月（UTC 自然月）到目前为止的用量。 */
-	month: Record<GuardMetric, number>;
-	/** 本月容器的估算超额费用（containerCost）。达到 budgetUsd 就熔断。 */
-	monthCostUsd: number;
-	budgetUsd: number;
-	/** 现在允许同时运行的容器数。 */
-	processors: number;
+	month: Record<UsageMetric, number>;
 	/** 当前被占用的容器槽位数。 */
 	busySlots: number;
-	/** 临时调高的容器数还在生效时，它的到期时间；否则为 null（processors 就是默认值）。 */
-	overrideExpiresAt: number | null;
 	/** 设备端处理的租约还有效时，设备名和到期时间；否则为 null。 */
 	device: DeviceLease | null;
 }

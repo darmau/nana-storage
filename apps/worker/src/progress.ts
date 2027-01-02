@@ -94,28 +94,6 @@ export interface FailedJob extends ActiveJob {
 	updated_at: number;
 }
 
-/** 某个条目的任务（任何状态），GET /api/jobs/asset/:id 返回。 */
-export interface AssetJob extends Omit<ActiveJob, "status"> {
-	status: "pending" | "running" | "done" | "failed";
-	updated_at: number;
-}
-
-/** 一个条目最多列出这么多个任务（最新的在前）。 */
-export const ASSET_JOBS_MAX = 50;
-
-/**
- * GET /api/jobs/asset/:id：一个条目的全部任务，最新的在前（最多 ASSET_JOBS_MAX 个）。
- * 成本防护因为“同一条目反复处理”熔断时，设置页用它列出那个条目做过什么。只读，走 jobs 的 asset_id 索引。
- */
-export async function assetJobs(env: Env, assetId: string): Promise<{ staleAfterMs: number; items: AssetJob[] }> {
-	const { results } = await env.DB.prepare(
-		`${LIST_SQL.replace("j.last_error,", "j.last_error, j.updated_at,")} WHERE j.asset_id = ? ORDER BY j.id DESC LIMIT ?`,
-	)
-		.bind(assetId, ASSET_JOBS_MAX)
-		.all<AssetJob & { names: string }>();
-	return { staleAfterMs: JOB_STALE_MS, items: results.map((r) => ({ ...r, names: JSON.parse(r.names) as string[] })) };
-}
-
 /** GET /api/jobs/failed：最近失败的任务（最多 RETRY_FAILED_MAX 个，带文件名）和失败总数。 */
 export async function failedJobs(env: Env): Promise<{ total: number; items: FailedJob[] }> {
 	const [list, count] = await env.DB.batch([

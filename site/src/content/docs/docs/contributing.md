@@ -25,7 +25,7 @@ cd ../worker && npx wrangler dev        # http://localhost:8787
 
 前端开发时可以用 Vite 开发服务器：在 `.dev.vars` 里设 `APP_ORIGIN=http://localhost:5173`，然后在 `apps/web` 下运行 `npx vite`（`/api` 会代理到 8787）。
 
-本地没有 Vectorize：相似照片、人物归组不可用。不要用 `wrangler dev --remote`。
+本地没有 Vectorize：人物归组不可用。不要用 `wrangler dev --remote`。
 
 ## 提交之前
 

@@ -163,7 +163,7 @@ console.log("\n批量下载（zip）");
 	check(expired.status === 410, "unknown token → 410", String(expired.status));
 }
 
-const guard = await api("GET", "/api/guard");
-console.log("\nguard:", JSON.stringify(guard.json));
+const usage = await api("GET", "/api/usage");
+console.log("\nusage:", JSON.stringify(usage.json));
 console.log(failures ? `\n${failures} 项失败` : "\n全部通过");
 process.exit(failures ? 1 : 0);

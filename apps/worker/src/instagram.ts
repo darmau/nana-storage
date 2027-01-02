@@ -8,7 +8,6 @@ import {
 	INSTAGRAM_MAX_PAGE_BYTES,
 } from "@nana/shared";
 import { ensureFolderPath } from "./folders";
-import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
 import { originalKey } from "./keys";
 import { hex, readCapped } from "./remote";
@@ -255,15 +254,13 @@ instagram.post("/item", async (c) => {
 		return c.json({ status: "duplicate", assetId: dup });
 	}
 
-	if (!(await guardStub(env).reserveUpload(data.byteLength))) return c.json({ error: "guard tripped" }, 503);
-
 	const now = Date.now();
 	const assetId = ulid(now);
 	const fileId = ulid();
 	const key = originalKey("photo", assetId, fileId);
 	const name = `${body.name}.${EXT[type.mime] ?? "jpg"}`;
 	// R2 按 sha256 校验写入的字节；之后的 process 任务照常再核对一次。
-	await env.PHOTOS.put(key, data, { sha256, httpMetadata: { contentType: "application/octet-stream" } });
+	await env.PHOTOS.put(key, data, { storageClass: "Standard", sha256, httpMetadata: { contentType: "application/octet-stream" } });
 
 	// 条目、文件、任务在同一个 batch 里落地（和上传完成一样）。帖子的发布时间作为“文件修改时间”：
 	// Instagram 去掉了 EXIF，没有拍摄时间时 process 任务用它，照片按发布日期出现在时间线里。

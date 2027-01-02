@@ -1,5 +1,5 @@
 /**
- * Cloudflare 单价和 Workers Paid 套餐每月的免费额度（2026-10 的定价页面），UsageGuard 的月度费用上限和上传面板的费用估算按这里的容器单价算（containerCost）；文档站的费用表也用它。
+ * Cloudflare 单价和 Workers Paid 套餐每月的免费额度（2026-10 的定价页面），上传面板的费用估算按这里的容器单价算（containerCost）；文档站的费用表也用它。
  * 实际账单以 Cloudflare 后台为准：按账单周期计费，免费额度是整个账户共享的。价格变了就改这里。
  * GB 按 2^30 字节算，和界面上显示的容量一致（如果 Cloudflare 按 10^9 算，实际会多几个百分点，金额上只差几美分）。
  */
@@ -34,7 +34,7 @@ const over = (used: number, included: number, price: number, per: number) => (Ma
 
 /**
  * 容器运行 seconds 秒（所有容器加在一起）的估算超额费用，扣掉每月免费额度，CPU 按满载算（上限）。
- * UsageGuard 的月度上限和上传面板的估算都用它。
+ * 上传面板的估算用它。
  */
 export function containerCost(seconds: number): number {
 	const C = PRICING.containers;

@@ -90,7 +90,7 @@ Faces recognized before you turned it off are kept. If you turn it back on, only
 
 ## 4. Budget alerts
 
-Billing → Billable usage → Budget alerts: set alerts at $20, $50 and $100. Alerts only notify you and don't cap anything. The real hard limit is the in-app `UsageGuard` circuit breaker: a monthly cap on estimated container cost, $10 by default, viewable and adjustable under Settings → Cost protection.
+Billing → Billable usage → Budget alerts: set alerts at $20, $50 and $100. Alerts only notify you and don't cap anything.
 
 ## Post-deploy checklist
 

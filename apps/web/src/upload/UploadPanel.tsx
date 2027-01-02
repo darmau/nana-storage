@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useGuard } from "../guard";
+import { useUsage } from "../usage";
 import { duration } from "../routes/settings/shared";
 import { formatBytes } from "../timeline/format";
 import { IconCheck, IconChevronLeft, IconClose, IconFile, IconFolder, IconLive, IconPlay } from "../ui/icons";
@@ -131,19 +131,18 @@ export function UploadPanel() {
 }
 
 /**
- * 这一批的容器费用估算（upload/estimate.ts），只是提醒。用成本防护的状态（GET /api/guard，打开面板时读一次，不轮询）。
+ * 这一批的容器费用估算（upload/estimate.ts），只是提醒。用本月用量（GET /api/usage，打开面板时读一次，不轮询）。
  * 设备端接管时不用容器，只说明一下。
  */
 function CostEstimate({ items }: { items: Item[] }) {
-	const guard = useGuard();
-	const g = guard.data;
+	const { data: usage } = useUsage();
 	const batch = useMemo(
 		() => items.filter((it) => it.status !== "duplicate" && it.status !== "failed").map((it) => ({ kind: it.group.kind, bytes: it.bytes })),
 		[items],
 	);
-	if (!g) return null;
-	if (g.device) return <p>{t.upload.estimateOnDevice(g.device.name)}</p>;
-	const e = estimateUpload({ items: batch, month: g.month, monthCostUsd: g.monthCostUsd, budgetUsd: g.budgetUsd });
+	if (!usage) return null;
+	if (usage.device) return <p>{t.upload.estimateOnDevice(usage.device.name)}</p>;
+	const e = estimateUpload({ items: batch, month: usage.month });
 	const usd = (n: number) => (n > 0 && n < 0.01 ? "< $0.01" : `$${n.toFixed(2)}`);
 	return (
 		<>
@@ -154,7 +153,6 @@ function CostEstimate({ items }: { items: Item[] }) {
 					e.perJobSeconds === null ? null : t.upload.estimateBasis(e.perJobSeconds.toFixed(1)),
 				)}
 			</p>
-			{e.overBudget && <p className="text-danger">{t.upload.estimateOverBudget(usd(g.budgetUsd))}</p>}
 			{e.suggestDevice && <p>{t.upload.estimateDevice}</p>}
 		</>
 	);

@@ -1,7 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
-import { COMPRESS_MAX_EDGE, COMPRESS_QUALITY, containerCost, type GuardStatus } from "@nana/shared";
+import { COMPRESS_MAX_EDGE, COMPRESS_QUALITY, containerCost } from "@nana/shared";
 import { useState } from "react";
-import { api } from "../api";
+import { useUsage } from "../usage";
 import { t } from "../i18n";
 import { Modal } from "./Modal";
 
@@ -11,16 +10,16 @@ const ESTIMATE_SECONDS = 15;
 /** 每次压缩独立选择参数：统一 WebP / Q92；长边可以留作原尺寸，或输入任意有效像素上限。 */
 export function CompressDialog({ count, onClose, onConfirm }: { count: number; onClose: () => void; onConfirm: (maxEdge: number) => void }) {
 	const [limited, setLimited] = useState(false);
-	const [edge, setEdge] = useState("4096");
+	const [edge, setEdge] = useState("6000");
 	const maxEdge = Number(edge);
 	const valid = !limited || (Number.isInteger(maxEdge) && maxEdge >= 1 && maxEdge <= COMPRESS_MAX_EDGE);
-	const guard = useQuery({ queryKey: ["guard"], queryFn: () => api<GuardStatus>("/guard"), staleTime: 30_000, retry: false });
+	const usage = useUsage();
 
 	let cost = "";
-	if (guard.data?.device) cost = t.compress.onDevice;
-	else if (guard.data) {
+	if (usage.data?.device) cost = t.compress.onDevice;
+	else if (usage.data) {
 		const seconds = count * ESTIMATE_SECONDS;
-		const usd = containerCost(guard.data.month.containerSeconds + seconds) - containerCost(guard.data.month.containerSeconds);
+		const usd = containerCost(usage.data.month.containerSeconds + seconds) - containerCost(usage.data.month.containerSeconds);
 		cost = t.compress.estimate(Math.max(1, Math.round(seconds / 60)), usd <= 0 ? "$0" : usd < 0.01 ? "< $0.01" : `$${usd.toFixed(2)}`);
 	}
 

@@ -27,8 +27,4 @@ If you gave setup an API token it's already on; otherwise enable it in the dashb
 
 Cloudflare dashboard › Billing › Billable usage › Budget alerts: set a few, e.g. $20, $50, $100.
 
-Alerts only notify; they don't cap anything. The real hard limit is the in-app breaker (a monthly cap on estimated container spend, $10 by default); see [Costs](../../costs/). The two complement each other: the app only knows what it can compute, the billing alert sees everything.
-
-## Containers running at once
-
-By default up to 4 containers process photos at once. For a big import you can raise this temporarily in Settings › Cost protection (up to 32, for at most 7 days, then it falls back automatically). More containers only make it faster; total container time stays the same.
+Alerts only notify; they don't cap anything.

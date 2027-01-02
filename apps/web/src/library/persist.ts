@@ -38,7 +38,7 @@ interface Snapshot {
  * AlbumSummary / StorageSummary / PeopleList / SmartSetSummary 的字段增删、含义或顺序变化）时 +1。
  * 只是服务端逻辑变化、形状没变的部署不用动它：本地缓存跨部署保留，打开后后台重验证拿到新数据就覆盖。
  */
-const SNAPSHOT_VERSION = 1;
+const SNAPSHOT_VERSION = 2;
 
 function openDb(): Promise<IDBDatabase> {
 	return new Promise((resolve, reject) => {

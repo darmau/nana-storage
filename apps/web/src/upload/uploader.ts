@@ -8,7 +8,7 @@ import { FileChangedError, StallError, readBlob, withReadSlot } from "./read";
  * 上传队列。
  *  - 同时上传 CONCURRENCY 个条目；读本地文件另有限流（read.ts），分块先读进内存再发。
  *  - 每个请求最多尝试 MAX_ATTEMPTS 次，指数退避；429 等更久。超过次数就把这个条目标记为失败，继续下一个。
- *  - 服务端返回 409（重复）就跳过；返回 503（成本防护已触发）就整体暂停，不再继续发请求。
+ *  - 服务端返回 409（重复）就跳过。
  *  - 读文件卡住（NAS 断开）也整体暂停：再开新的读取只会占住更多浏览器线程，等用户确认连接后点“继续”。
  *  - 断点续传靠“重新选择 + 去重”：已经传完的文件会被 409 跳过。
  */
@@ -67,7 +67,7 @@ async function withRetry<T>(fn: () => Promise<T>, signal: AbortSignal): Promise<
 		} catch (e) {
 			lastError = e;
 			// 这些错误重试也没用
-			if (e instanceof ApiError && [400, 403, 404, 409, 413, 415, 503].includes(e.status)) throw e;
+			if (e instanceof ApiError && [400, 403, 404, 409, 413, 415].includes(e.status)) throw e;
 			if (attempt < MAX_ATTEMPTS) {
 				const wait = e instanceof ApiError && e.status === 429 ? 15_000 : 1000 * 4 ** (attempt - 1);
 				await sleep(wait);
@@ -282,10 +282,6 @@ export class Uploader {
 						item.error = e instanceof StallError ? t.upload.readTimeout : e instanceof FileChangedError ? t.upload.fileChanged : errorText(e);
 						if (e instanceof StallError) {
 							this.stoppedReason ??= t.upload.stalled;
-						} else if (e instanceof ApiError && e.status === 503) {
-							// 服务端熔断或超出当天上传量：停止发送，避免继续消耗
-							this.stoppedReason = t.upload.guardTripped;
-							for (const q of this.queue) q.status = "queued";
 						}
 					}
 				})

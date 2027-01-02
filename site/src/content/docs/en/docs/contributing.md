@@ -25,7 +25,7 @@ cd ../worker && npx wrangler dev        # http://localhost:8787
 
 For frontend work, use the Vite dev server: set `APP_ORIGIN=http://localhost:5173` in `.dev.vars` and run `npx vite` in `apps/web` (`/api` is proxied to 8787).
 
-There's no Vectorize locally: similar photos and people grouping don't work. Don't use `wrangler dev --remote`.
+There's no Vectorize locally: people grouping doesn't work. Don't use `wrangler dev --remote`.
 
 ## Before opening a PR
 

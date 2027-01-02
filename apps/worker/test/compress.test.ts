@@ -1,7 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { compressAsset, compressible } from "../src/compress";
-import { guardStub } from "../src/guard";
 import { handleJobMessage, handlers } from "../src/jobs";
 import type { ProcessorLike } from "../src/process";
 import type { CompressOutput } from "../src/processor";
@@ -82,7 +81,6 @@ describe("original compression", () => {
 		fake.result = shrink;
 		fake.calls.length = 0;
 		fake.maxEdge.length = 0;
-		await guardStub(env).reset();
 		await env.DB.batch([env.DB.prepare("DELETE FROM jobs"), env.DB.prepare("DELETE FROM asset_files"), env.DB.prepare("DELETE FROM assets")]);
 	});
 	afterEach(() => {
@@ -349,10 +347,4 @@ describe("original compression", () => {
 		expect(await env.PHOTOS.head(`o/${id(1)}/c-${job!.id}-1`)).toBeNull();
 	});
 
-	it("refuses to queue while the guard is tripped", async () => {
-		await seed(1, 8 * MB);
-		await guardStub(env).trip("test");
-		expect((await call("POST", "/compress", { ids: [id(1)] })).status).toBe(503);
-		expect(await jobOf(1)).toBeNull();
-	});
 });

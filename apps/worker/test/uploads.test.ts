@@ -1,12 +1,10 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { guardStub } from "../src/guard";
 import { authHeaders, mockAccessJwks } from "./helpers";
 
 beforeAll(() => mockAccessJwks());
 
 beforeEach(async () => {
-	await guardStub(env).reset();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM jobs"),
 		env.DB.prepare("DELETE FROM uploads"),

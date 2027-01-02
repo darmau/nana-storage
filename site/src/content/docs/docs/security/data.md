@@ -14,7 +14,7 @@ sidebar:
 | Vectorize `nana-embed` | 每张照片的 CLIP 向量，只有照片 ID，没有任何元数据 |
 | Vectorize `nana-faces` | 每张脸的向量，只有脸的 ID |
 | KV `nana-kv` | 打包下载的临时清单、少量配置 |
-| Durable Object `UsageGuard` | 每天的用量记账、月度上限、熔断状态 |
+| Durable Object `UsageGuard` | 容器时长、任务数、处理模式和租约 |
 
 D1 是唯一的真实数据；Vectorize 只是索引，查询结果一律再用 D1 过滤，丢了可以从 D1 重建。
 

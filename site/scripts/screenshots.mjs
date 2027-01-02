@@ -2,7 +2,7 @@
 // 官网和文档的截图：对着导入了示例照片的本地实例（seed-demo.mjs），用本机 Chrome 无头截图。
 //   node site/scripts/screenshots.mjs [http://localhost:8787]
 // 输出 site/src/assets/screenshots/{id}-{light|dark}-{zh|en}.webp，构建时 Astro 再缩放压缩。
-// 人物、相似照片依赖 Vectorize，本地没有，不截（官网用示意图）。
+// 人物依赖 Vectorize，本地没有，不截（官网用示意图）。
 import puppeteer from "puppeteer-core";
 import { mkdirSync } from "node:fs";
 
@@ -40,8 +40,6 @@ const SHOTS = [
 	{ id: "albums", path: "/albums", w: 1280, h: 800 },
 	{ id: "map", path: "/map", w: 1280, h: 800, wait: 4000 },
 	{ id: "search", path: "/search", w: 1280, h: 800 },
-	{ id: "processing", path: "/settings/processing", w: 1280, h: 800 },
-	{ id: "guard", path: "/settings/guard", w: 1280, h: 800 },
 	{ id: "mobile", path: "/", w: 390, h: 844, mobile: true },
 ];
 

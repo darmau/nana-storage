@@ -1,7 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorText } from "../api";
-import { useGuard } from "../guard";
 import { invalidateLibrary } from "../library/actions";
 import { fmtNumber, t } from "../i18n";
 import { formatBytes } from "../timeline/format";
@@ -44,7 +43,6 @@ export const KIND_LABEL: Record<string, string> = t.processing.kinds;
 
 export function ProcessingStatus() {
 	const qc = useQueryClient();
-	const guard = useGuard();
 	const query = useQuery({ queryKey: ["jobs", "active"], queryFn: () => api<Overview>("/jobs/active") });
 	const data = query.data;
 	const active = data ? data.counts.pending + data.counts.running + data.counts.stuck : 0;
@@ -53,18 +51,17 @@ export function ProcessingStatus() {
 	const [refreshes, setRefreshes] = useState(0);
 	const autoStopped = refreshes >= MAX_AUTO_REFRESH;
 	useEffect(() => {
-		if (!active || autoStopped || query.isFetching || guard.data?.tripped) return;
+		if (!active || autoStopped || query.isFetching) return;
 		const timer = setTimeout(() => {
 			setRefreshes((n) => n + 1);
 			void query.refetch();
 		}, REFRESH_MS);
 		return () => clearTimeout(timer);
 		// eslint-disable-next-line react-hooks/exhaustive-deps
-	}, [active, autoStopped, query.isFetching, query.dataUpdatedAt, guard.data?.tripped]);
+	}, [active, autoStopped, query.isFetching, query.dataUpdatedAt]);
 	const refresh = () => {
 		setRefreshes(0);
 		void query.refetch();
-		void qc.invalidateQueries({ queryKey: ["guard"] });
 	};
 
 	// 处理完新的一批之后，让时间线和列表重新加载，新照片出现
@@ -88,7 +85,7 @@ export function ProcessingStatus() {
 		mutationFn: () => api<{ requeued: number }>("/jobs/requeue", { method: "POST" }),
 		onSuccess: refresh,
 	});
-	// 停止排队中的或卡住的任务（记成 failed，可以在“处理失败”里重试）；熔断时也允许
+	// 停止排队中的或卡住的任务（记成 failed，可以在“处理失败”里重试）
 	const cancel = useMutation({
 		mutationFn: (ids: string[]) => api<{ cancelled: number }>("/jobs/cancel", { method: "POST", json: { ids } }),
 		onSuccess: () => {
@@ -137,11 +134,9 @@ export function ProcessingStatus() {
 						</span>
 						{!!data.batch?.failed && <span className="text-danger">{t.processing.failed(data.batch.failed)}</span>}
 						<span className="text-muted">
-							{guard.data?.tripped
-								? t.processing.paused
-								: eta !== null
-									? t.processing.rate(data.perMinute < 10 ? data.perMinute.toFixed(1) : String(Math.round(data.perMinute)), duration(eta))
-									: t.processing.estimating}
+							{eta !== null
+								? t.processing.rate(data.perMinute < 10 ? data.perMinute.toFixed(1) : String(Math.round(data.perMinute)), duration(eta))
+								: t.processing.estimating}
 						</span>
 					</div>
 					<div className="h-1.5 overflow-hidden rounded-full bg-surface">
@@ -153,7 +148,7 @@ export function ProcessingStatus() {
 						{c!.stuck > 0 && t.processing.stuckTag(c!.stuck)}
 						{autoStopped && t.processing.autoStopped}
 					</p>
-					{(c!.pending > 0 || c!.stuck > 0) && !guard.data?.tripped && (
+					{(c!.pending > 0 || c!.stuck > 0) && (
 						<div className={`flex flex-wrap items-center gap-2 rounded-md px-3 py-2 ${stalled ? "bg-notice" : "bg-surface"}`}>
 							<span className={`flex-1 ${stalled ? "" : "text-xs text-muted"}`}>
 								{!stalled

@@ -1,6 +1,5 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
-import { guardStub } from "../src/guard";
 import { handleJobMessage, handlers } from "../src/jobs";
 import { processAsset, type ProcessorLike, rotateAsset } from "../src/process";
 import { replaceSearchRow } from "../src/search";
@@ -42,7 +41,6 @@ beforeEach(async () => {
 		env.DB.prepare("DELETE FROM asset_search_ids"),
 		env.DB.prepare("DELETE FROM assets"),
 	]);
-	await guardStub(env).reset();
 });
 
 describe("batch metadata edits", () => {

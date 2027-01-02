@@ -21,9 +21,7 @@ sidebar:
 ## Features
 
 - [ ] Upload a few photos; Settings › Background processing shows the jobs finishing and they appear in the timeline.
-- [ ] Container time in Settings › Cost protection grows reasonably, and containers stop after jobs end.
 - [ ] The map page shows the base map and photo locations.
-- [ ] A photo's info panel (shortcut `i`) shows similar photos, and the Workers logs contain no `vectorize_query_failed` / `vectorize_upsert_failed`.
 - [ ] Explore › Topics and the duplicates page open.
 
 ## Recommended

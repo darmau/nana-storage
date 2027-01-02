@@ -324,7 +324,6 @@ function renderNeed(s) {
 	}
 	if (s.need === "site") box.hidden = true;
 	if (s.need === "server") p(T.need.server);
-	if (s.need === "tripped") p(T.need.tripped);
 	if (s.need === "login" || s.need === "forbidden" || (!s.need && soon)) {
 		p(s.need === "forbidden" ? T.ui.forbidden : s.need ? T.need.login : T.ui.soon);
 		const b = el("button", "btn primary", s.uploads.total ? T.ui.signin : T.need.loginButton);
@@ -741,7 +740,7 @@ function renderUpload(s, leased) {
 	]
 		.filter(Boolean)
 		.join(" · ");
-	const reasons = { forbidden: T.ui.forbidden, "guard tripped": T.upload.stoppedGuard, login: T.upload.stoppedLogin, network: T.upload.network };
+	const reasons = { forbidden: T.ui.forbidden, login: T.upload.stoppedLogin, network: T.upload.network };
 	const alert = reasons[u.stopped] || (u.orphaned ? T.upload.orphaned(fmtNum(u.orphaned)) : "");
 	$("up-alert").hidden = !alert;
 	$("up-alert").textContent = alert;

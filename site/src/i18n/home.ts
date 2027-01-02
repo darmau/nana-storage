@@ -1,5 +1,4 @@
 // 首页文案。中文是源语言，英文同样的结构（类型检查保证两边字段一致）。
-import { DEFAULT_MONTHLY_BUDGET_USD } from "../lib/cost";
 
 const zh = {
 	lang: "zh-CN",
@@ -9,7 +8,7 @@ const zh = {
 	hero: {
 		eyebrow: "开源 · 自托管 · 无限容量",
 		title: ["类似 Google Photos，", "数据属于你"],
-		lead: "那时是一个开源相册，部署在你自己的 Cloudflare 账号上。照片存在你的 R2，通过 Cloudflare Access 访问。每月 $5 起，可设置费用上限。",
+		lead: "那时是一个开源相册，部署在你自己的 Cloudflare 账号上。照片存在你的 R2，通过 Cloudflare Access 访问。每月 $5 起。",
 		primary: "开始部署",
 		secondary: "在 GitHub 上查看",
 		stack: ["Workers", "R2", "D1", "Access", "Containers", "Vectorize"],
@@ -27,8 +26,8 @@ const zh = {
 		},
 		{
 			kicker: "成本",
-			title: "账单有上限",
-			body: `容器费用每月有上限，默认 $${DEFAULT_MONTHLY_BUDGET_USD}，到了就暂停。每次部署前都有自动检查。`,
+			title: "上传前估算费用",
+			body: "上传面板会估算这批照片的云端处理费用。大批量导入时，可以用自己的电脑处理。",
 		},
 	],
 	features: {
@@ -40,7 +39,7 @@ const zh = {
 			{ id: "organize", title: "文件夹与相册", body: "上传整个文件夹会保留目录结构。另有相册、收藏和回收站，选中一批可以移动或打包下载。" },
 			{ id: "map", title: "地图", body: "在地图上按位置看照片，地名跟着界面语言走。底图用 OpenFreeMap，免费，不用额外申请 key。" },
 			{ id: "people", title: "人物", body: "自动认出照片里的人脸并按人归类，你来命名、合并、纠正。人脸数据只存在你自己的数据库里。" },
-			{ id: "similar", title: "相似与重复", body: "能找出重复的照片。还可以教它认一类东西，比如狗、汽车，模型会越训练越准。" },
+			{ id: "duplicates", title: "重复照片与主题", body: "能找出重复的照片。还可以教它认一类东西，比如狗、汽车，模型会越训练越准。" },
 			{ id: "edit", title: "编辑", body: "旋转、裁切、给某块区域打码，改拍摄时间、时区和位置。编辑只改缩略图和预览，原图不动。" },
 		],
 		pwa: "可以添加到手机主屏幕当 PWA App 用，有深色模式，界面有中文和英文。",
@@ -55,12 +54,6 @@ const zh = {
 		perMonth: "/ 月",
 		assume: (o: number, d: number, s: number) =>
 			`按每张原件 ${o} MB、缩略图和预览 ${d} MB、每张 ${s} 秒容器时间估算，已扣除 Workers Paid 包含的免费额度。请求数、D1 读写等按次计费的项在正常使用下都在免费额度内。以 Cloudflare 账单为准。`,
-		capNote: (cap: number) =>
-			`一次性导入是在一个月内全部交给云端容器处理的费用。超过月度上限（默认 $${cap}）时处理会暂停：可以调高上限、分几个月导入，或者用设备端处理（不花容器费用）。`,
-		guard: {
-			title: "到上限就停",
-			body: `应用自己记账。这个月容器的估算费用到了上限（默认 $${DEFAULT_MONTHLY_BUDGET_USD}，设置里能改），后台处理和上传就暂停。上传之前也会先估一下这一批大概多少钱，太贵的话会建议你用自己的电脑处理。`,
-		},
 	},
 	device: {
 		kicker: "设备端处理",
@@ -120,7 +113,7 @@ const en: HomeMessages = {
 	hero: {
 		eyebrow: "Open source · Self-hosted · Unlimited storage",
 		title: ["Like Google Photos,", "but your data is yours"],
-		lead: "Nana is an open-source photo library you deploy to your own Cloudflare account. Your photos live in your R2 bucket and are reached through Cloudflare Access. It starts at $5 a month, and you can set a spending cap.",
+		lead: "Nana is an open-source photo library you deploy to your own Cloudflare account. Your photos live in your R2 bucket and are reached through Cloudflare Access. It starts at $5 a month.",
 		primary: "Deploy it",
 		secondary: "View on GitHub",
 		stack: ["Workers", "R2", "D1", "Access", "Containers", "Vectorize"],
@@ -138,8 +131,8 @@ const en: HomeMessages = {
 		},
 		{
 			kicker: "Cost",
-			title: "The bill has a ceiling",
-			body: `Container spend has a monthly cap, $${DEFAULT_MONTHLY_BUDGET_USD} by default. When it's reached, processing pauses. Automated checks run before every deploy.`,
+			title: "Estimate costs before uploading",
+			body: "Check the estimated cloud processing cost in the upload panel. For large imports, you can process photos on your own computer.",
 		},
 	],
 	features: {
@@ -151,7 +144,7 @@ const en: HomeMessages = {
 			{ id: "organize", title: "Folders & albums", body: "Upload a whole folder and its structure is kept. There are albums, favorites and a trash too. Select a batch to move it or download it as a zip." },
 			{ id: "map", title: "Map", body: "See photos by where they were taken, with place names in your language. The base map is OpenFreeMap: free, no extra key to sign up for." },
 			{ id: "people", title: "People", body: "Faces are found and grouped by person. You name, merge and correct them. Face data stays in your own database." },
-			{ id: "similar", title: "Similar & duplicates", body: "Find duplicate photos. You can also teach it a subject, like dogs or cars, and the model gets more accurate the more you train it." },
+			{ id: "duplicates", title: "Duplicates & topics", body: "Find duplicate photos. You can also teach it a subject, like dogs or cars, and the model gets more accurate the more you train it." },
 			{ id: "edit", title: "Editing", body: "Rotate, crop, blur out part of a photo, fix the date, time zone and location. Edits change the thumbnail and preview; the original file stays as it was." },
 		],
 		pwa: "Add it to your phone's home screen and use it as a PWA app. Dark mode, English and 简体中文.",
@@ -166,12 +159,6 @@ const en: HomeMessages = {
 		perMonth: "/ mo",
 		assume: (o: number, d: number, s: number) =>
 			`Assumes ${o} MB per original, ${d} MB of thumbnails and previews, and ${s} seconds of container time per photo, after the free allowance included in Workers Paid. Per-request items (requests, D1 reads and writes) stay within the free allowance in normal use. Your Cloudflare bill is authoritative.`,
-		capNote: (cap: number) =>
-			`The one-time import is what it costs if cloud containers process everything within one month. Above your monthly cap ($${cap} by default) processing pauses: raise the cap, spread the import over a few months, or process on your own computer (no container cost).`,
-		guard: {
-			title: "It stops at the cap",
-			body: `The app keeps its own books. When this month's estimated container spend reaches your cap ($${DEFAULT_MONTHLY_BUDGET_USD} by default, change it in Settings), processing and uploads pause. Before an upload it also estimates what the batch will cost, and if that's a lot, suggests processing on your own computer.`,
-		},
 	},
 	device: {
 		kicker: "On-device processing",

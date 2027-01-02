@@ -1,7 +1,6 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { COMPRESS_BATCH_MAX, COMPRESS_HARD_SKIPS, COMPRESS_MAX_EDGE, COMPRESS_MIN_BYTES, COMPRESS_SKIP_REASONS } from "@nana/shared";
-import { guardStub } from "./guard";
 import { createJobs, type RunningJob } from "./jobs";
 import { originalPrefix } from "./keys";
 import { page, offsetOf, VISIBLE } from "./library";
@@ -30,7 +29,7 @@ import { ITEM_COLUMNS } from "./timeline";
  * 压缩前的 sha256 留在 source_sha256 上：重新上传同一个原始文件仍然算重复（uploads.ts）。
  *
  * 成本：每张 1 次容器调用（一般 3–20 秒，硬超时 COMPRESS_TIMEOUT_MS），只由用户点击触发，每次最多 COMPRESS_BATCH_MAX 张；
- * 照常经过 UsageGuard（月度费用上限、同一条目的循环熔断）和 MAX_JOB_ATTEMPTS。设备端接管时由设备处理，不花容器费用。
+ * 受 MAX_JOB_ATTEMPTS 限制。设备端接管时由设备处理，不花容器费用。
  */
 
 type Bindings = { Bindings: Env };
@@ -288,7 +287,7 @@ const TARGET = z.number().int().min(0).max(COMPRESS_MAX_EDGE);
 
 /**
  * 压缩选中的照片：给没处理过的 JPEG / PNG，以及选了长边上限后还能缩小的 JPEG / PNG / WebP 建任务（其余算 skipped）。
- * 没有排队 / 运行中任务才能建；熔断时拒绝。只由用户点击触发，每次最多 COMPRESS_BATCH_MAX 张。
+ * 没有排队 / 运行中任务才能建。只由用户点击触发，每次最多 COMPRESS_BATCH_MAX 张。
  */
 compress.post("/", async (c) => {
 	const env = c.env;
@@ -296,7 +295,6 @@ compress.post("/", async (c) => {
 		.object({ ids: z.array(ID).min(1).max(COMPRESS_BATCH_MAX), maxEdge: TARGET.default(0) })
 		.parse(await c.req.json());
 	const unique = [...new Set(ids)];
-	if (await guardStub(env).isTripped()) return c.json({ error: "guard tripped" }, 503);
 	const eligible: string[] = [];
 	for (let i = 0; i < unique.length; i += 80) {
 		const chunk = unique.slice(i, i + 80);

@@ -109,7 +109,6 @@ const MESSAGES = {
 			staging: (used, max) => `暂存 ${used} / ${max}`,
 			waitingForProcessing: (n) => `${n} 项等本机处理`,
 			orphaned: (n) => `${n} 项要从已经关闭的页面发送：重新选择这些文件，或者取消剩下的。`,
-			stoppedGuard: "服务器的成本防护已触发，上传已暂停。在相册的“设置 › 成本防护”里恢复后，点“继续”。",
 			network: "网络连接中断，暂存文件已保留。恢复连接后点“继续”。",
 			stoppedLogin: "上传已暂停，重新登录后自动继续。",
 			cancel: "取消剩下的",
@@ -125,7 +124,6 @@ const MESSAGES = {
 			site: "先在设置里填写相册的站点地址。",
 			siteButton: "打开设置",
 			server: "服务器上还没有设备端处理的接口：先部署最新版本，再点“切换至本机”。",
-			tripped: "服务器的成本防护已触发，暂停处理。在相册的“设置 › 成本防护”里恢复之后，再点“切换至本机”。",
 		},
 		errors: {
 			"clear uploads first": "切换站点前请等待本机任务结束，并完成或取消上传、清空列表。",
@@ -263,7 +261,6 @@ const MESSAGES = {
 			staging: (used, max) => `staging ${used} / ${max}`,
 			waitingForProcessing: (n) => `${n} waiting for local processing`,
 			orphaned: (n) => `${n} items were to be sent by a page that has been closed. Choose those files again, or cancel the rest.`,
-			stoppedGuard: "The server's cost protection has tripped, so uploads are paused. Resume it in the library under Settings › Cost protection, then click Continue.",
 			network: "Connection interrupted. Staged files are retained. Click Continue when online.",
 			stoppedLogin: "Sign in to resume uploads automatically.",
 			cancel: "Cancel the rest",
@@ -279,7 +276,6 @@ const MESSAGES = {
 			site: "First enter your library address in Settings.",
 			siteButton: "Open Settings",
 			server: "The server doesn't have the device endpoints yet. Deploy the latest version, then click \"Process on this device\".",
-			tripped: "The server's cost protection has tripped, so processing is paused. Resume it in the library under Settings › Cost protection, then click \"Process on this device\".",
 		},
 		errors: {
 			"clear uploads first": "Wait for local jobs, finish or cancel uploads, and clear the list before changing sites.",

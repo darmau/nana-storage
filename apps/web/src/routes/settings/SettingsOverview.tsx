@@ -2,14 +2,12 @@ import { CurtainSetting } from "../../ui/PrivacyCurtain";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
-import { BUDGET_WARN_RATIO, DEFAULT_PROCESSORS } from "@nana/shared";
 import { api } from "../../api";
-import { useGuard } from "../../guard";
 import { fmtNumber, getLocalePref, locale, LOCALE_NAMES, LOCALES, type LocalePref, setLocalePref, t } from "../../i18n";
 import { IconChevronRight, IconLogout, IconMonitor, IconMoon, IconSun } from "../../ui/icons";
 import { getThemePref, setThemePref, type ThemePref } from "../../ui/theme";
 import { setGridStyle, useGridStyle } from "../../ui/gridStyle";
-import { GUARD_LABELS, Group, SETTINGS_PAGES, SettingsHeader, shortDateTime, useFailedJobs } from "./shared";
+import { Group, SETTINGS_PAGES, SettingsHeader, useFailedJobs } from "./shared";
 
 interface Overview {
 	counts: { pending: number; running: number; stuck: number; retrying: number };
@@ -20,7 +18,6 @@ interface Overview {
 export function SettingsOverview() {
 	const qc = useQueryClient();
 	const refresh = () => {
-		void qc.invalidateQueries({ queryKey: ["guard"] });
 		void qc.invalidateQueries({ queryKey: ["jobs"] });
 	};
 	return (
@@ -49,79 +46,52 @@ export function SettingsOverview() {
 	);
 }
 
-/** 运行状态：一句话结论 + 四个可以点进去的数字。 */
+/** 运行状态：一句话结论 + 两个可以点进去的数字。 */
 function StatusPanel() {
-	const guard = useGuard();
 	const active = useQuery({ queryKey: ["jobs", "active"], queryFn: () => api<Overview>("/jobs/active") });
 	const failed = useFailedJobs();
-	const g = guard.data;
 	const c = active.data?.counts;
 	const remaining = c ? c.pending + c.running + c.stuck : 0;
 	const failedN = failed.data?.total ?? 0;
 
-	// 今天最接近上限的那一项
-	const budgetPct = g ? (g.monthCostUsd / g.budgetUsd) * 100 : null;
-
-	const state: "loading" | "tripped" | "attention" | "ok" = !g ? "loading" : g.tripped ? "tripped" : failedN > 0 || (c?.stuck ?? 0) > 0 ? "attention" : "ok";
+	const state: "loading" | "attention" | "ok" = !c || !failed.data ? "loading" : failedN > 0 || (c?.stuck ?? 0) > 0 ? "attention" : "ok";
 	const headline = {
 		loading: t.settings.status.loading,
-		tripped: t.settings.status.tripped,
 		attention: c?.stuck ? t.settings.status.stuck : t.settings.status.failed(failedN),
 		ok: remaining > 0 ? t.settings.status.processing : t.settings.status.ok,
 	}[state];
-	const dot = { loading: "bg-muted", tripped: "bg-danger", attention: "bg-warn", ok: "bg-ok" }[state];
-	const tone = state === "tripped" ? "border-danger/40 bg-danger/10" : "border-border bg-card";
-	const headTone = state === "tripped" ? "text-danger" : state === "attention" ? "text-warn" : "";
+	const dot = { loading: "bg-muted", attention: "bg-warn", ok: "bg-ok" }[state];
+	const headTone = state === "attention" ? "text-warn" : "";
 
 	return (
-		<section className={`overflow-hidden rounded-2xl border ${tone}`}>
-			<Link to={state === "tripped" ? "/settings/guard" : "/settings/processing"} className="flex items-start gap-3 p-4 transition hover:bg-surface/60">
+		<section className="overflow-hidden rounded-2xl border border-border bg-card">
+			<Link to="/settings/processing" className="flex items-start gap-3 p-4 transition hover:bg-surface/60">
 				<span className={`mt-1.5 h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} aria-hidden="true" />
 				<div className="min-w-0 flex-1">
 					<div className={`text-lg font-semibold ${headTone}`}>{headline}</div>
-					<div className="mt-0.5 text-sm text-muted">
-						{state === "tripped" && g?.trippedReason}
-						{state !== "tripped" &&
-							(g ? t.settings.status.today(GUARD_LABELS.containerSeconds.fmt(g.usage.containerSeconds), g.usage.jobs) : " ")}
-					</div>
 				</div>
 				<IconChevronRight className="mt-1 shrink-0 text-muted" />
 			</Link>
-			<div className="grid grid-cols-2 border-t border-border sm:grid-cols-4 [&>*]:border-border max-sm:[&>*:nth-child(-n+2)]:border-b max-sm:[&>*:nth-child(odd)]:border-r sm:[&>*:not(:last-child)]:border-r">
+			<div className="grid grid-cols-2 border-t border-border [&>*:first-child]:border-r [&>*]:border-border">
 				<Stat
-					to="/settings/processing"
 					label={t.settings.pages.processing}
 					value={c ? (remaining ? fmtNumber(remaining) : t.settings.status.idle) : "—"}
 					sub={remaining ? t.settings.status.running(c!.running) : active.data?.perMinute ? t.settings.status.recent(Math.round(active.data.perMinute * 10)) : t.settings.status.noQueue}
 				/>
 				<Stat
-					to="/settings/processing"
 					label={t.settings.status.failedLabel}
 					value={failed.data ? fmtNumber(failedN) : "—"}
 					sub={failedN ? t.settings.status.failedSub : t.settings.status.none}
 					warn={failedN > 0}
-				/>
-				<Stat
-					to="/settings/guard"
-					label={t.settings.status.monthCost}
-					value={g ? `$${g.monthCostUsd.toFixed(2)}` : "—"}
-					sub={g ? t.settings.status.budget(g.budgetUsd, Math.round(budgetPct!)) : " "}
-					warn={budgetPct !== null && budgetPct > BUDGET_WARN_RATIO * 100}
-				/>
-				<Stat
-					to="/settings/guard"
-					label={t.settings.status.containers}
-					value={g ? `${g.busySlots} / ${g.processors}` : "—"}
-					sub={g?.overrideExpiresAt ? t.settings.status.overrideUntil(shortDateTime(g.overrideExpiresAt)) : t.settings.status.defaultContainers(DEFAULT_PROCESSORS)}
 				/>
 			</div>
 		</section>
 	);
 }
 
-function Stat({ to, label, value, sub, warn }: { to: "/settings/processing" | "/settings/guard"; label: string; value: string; sub: string; warn?: boolean }) {
+function Stat({ label, value, sub, warn }: { label: string; value: string; sub: string; warn?: boolean }) {
 	return (
-		<Link to={to} className="min-w-0 p-4 transition hover:bg-surface/60">
+		<Link to="/settings/processing" className="min-w-0 p-4 transition hover:bg-surface/60">
 			<div className="truncate text-xs text-muted">{label}</div>
 			<div className={`mt-1 text-2xl font-semibold tabular-nums ${warn ? "text-warn" : ""}`}>{value}</div>
 			<div className="mt-0.5 truncate text-xs text-muted">{sub}</div>
@@ -131,8 +101,6 @@ function Stat({ to, label, value, sub, warn }: { to: "/settings/processing" | "/
 
 const PAGE_HINTS: Record<string, string> = {
 	"/settings/processing": t.settings.pageHints.processing,
-	"/settings/guard": t.settings.pageHints.guard,
-	"/settings/stacks": t.settings.pageHints.stacks,
 };
 
 /** 窄屏：各分页的入口（宽屏时在左侧导航里）。 */

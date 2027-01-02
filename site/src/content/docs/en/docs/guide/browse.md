@@ -38,7 +38,7 @@ Click any photo to open the viewer:
 
 ![Info panel](../../../../../assets/screenshots/info-light-en.webp)
 
-Date taken (with time zone), camera and lens details, file size, a mini map with the place name, people in the photo and similar photos. The panel stays open as you move between photos.
+Date taken (with time zone), camera and lens details, file size, a mini map with the place name, people in the photo. The panel stays open as you move between photos.
 
 ### Full resolution (HD)
 

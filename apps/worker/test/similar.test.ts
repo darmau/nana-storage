@@ -1,7 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { DUPLICATE_MAX_HAMMING, FP_DIMS, FP_MODEL_VER, SMART_SET_CRON_QUIET_MS, SMART_SET_CV_MIN } from "@nana/shared";
-import { guardStub } from "../src/guard";
 import { deleteAssetsPermanently } from "../src/purge";
 import {
 	crossValidate,
@@ -68,7 +67,6 @@ async function call<T = any>(e: Env, method: string, path: string, body?: unknow
 }
 
 beforeEach(async () => {
-	await guardStub(env).reset();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM smart_set_suggestions"),
 		env.DB.prepare("DELETE FROM smart_set_examples"),
@@ -580,11 +578,7 @@ describe("smart sets", () => {
 		expect(await refreshStaleSmartSets(env)).toBe(0);
 		expect((await call(env, "GET", `/smart-sets/${id}`)).json.dirty).toBe(true);
 
-		// 熔断时跳过
 		await setLabelsAge(SMART_SET_CRON_QUIET_MS + 1000);
-		await guardStub(env).trip("test");
-		expect(await refreshStaleSmartSets(env)).toBe(0);
-		await guardStub(env).reset();
 
 		// 正在手动更新时跳过
 		await env.DB.prepare("UPDATE smart_sets SET refreshing_until = ? WHERE id = ?").bind(Date.now() + 60_000, id).run();

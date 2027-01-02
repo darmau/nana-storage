@@ -1,7 +1,7 @@
 import { env } from "cloudflare:test";
 import { beforeEach, describe, expect, it } from "vitest";
 import { JOB_STALE_MS } from "@nana/shared";
-import { assetJobs, failedJobs, jobsOverview, ulidTime } from "../src/progress";
+import { failedJobs, jobsOverview, ulidTime } from "../src/progress";
 import { CANCELLED_ERROR, cancelJobs, retryFailed } from "../src/jobs";
 import { ulid } from "../src/ulid";
 
@@ -94,21 +94,6 @@ describe("asset jobs", () => {
 			.run();
 		return id;
 	}
-
-	it("lists every job of one asset, newest first", async () => {
-		await job(1, "done", { created: now - 300_000 });
-		await job(2, "pending");
-		await extra("failed", now - 200_000);
-		await extra("pending", now - 100_000);
-		const r = await assetJobs(env, "PRG1");
-		expect(r.items.map((j) => [j.kind, j.status])).toEqual([
-			["rotate", "pending"],
-			["rotate", "failed"],
-			["process", "done"],
-		]);
-		expect(r.items[0]).toMatchObject({ names: ["IMG_1.JPG"], asset_id: "PRG1" });
-		expect((await assetJobs(env, "NOPE")).items).toEqual([]);
-	});
 
 	it("cancels pending and stuck jobs only, and they can be retried", async () => {
 		await job(1, "pending");

@@ -9,7 +9,7 @@ import { ApiError, AuthError, NetworkError } from "./client.mjs";
 
 /**
  * 设备端上传：在本地界面里选文件，浏览器把文件一个个推给这里（只经过本机），这里分组、算 sha256、
- * 按和浏览器完全相同的协议调用 /api/uploads（去重、建子文件夹、成本防护都在服务端），上传完由服务端建 process 任务。
+ * 按和浏览器完全相同的协议调用 /api/uploads（去重、建子文件夹都在服务端），上传完由服务端建 process 任务。
  *
  * 省掉原图下载：上传用的那份文件留在暂存目录里，设备接管时认领到这张照片的任务，runner.mjs 的 fromLocal
  * 通过 candidates() 找到它（同样按大小 + sha256 核对，服务器再核对一次 R2 上的那份），复制走之后 used() 立即删掉。
@@ -71,7 +71,7 @@ export class Uploads {
 		this.byAsset = new Map();
 		/** 网页最近一次来要文件的时间：session → 时间 */
 		this.sessions = new Map();
-		/** 停下来的原因：guard tripped（服务端熔断）/ login（需要登录）；用户点“继续”后清除 */
+		/** 停下来的原因：login（需要登录）；用户点“继续”后清除 */
 		this.stopped = null;
 		this.skipped = 0;
 		this.nextItemId = 0;
@@ -356,7 +356,6 @@ export class Uploads {
 		}
 		if (e instanceof AuthError) this.stopped = e.message === "forbidden" ? "forbidden" : "login";
 		else if (e instanceof NetworkError && !this.stopped) this.stopped = "network";
-		else if (e instanceof ApiError && e.status === 503 && e.code === "guard tripped") this.stopped = "guard tripped";
 		if (this.stopped) {
 			// 停下来：这个条目退回等上传，恢复后重新来
 			item.status = "staged";

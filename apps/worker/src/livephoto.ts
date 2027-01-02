@@ -1,15 +1,13 @@
 import { Hono } from "hono";
 import { z } from "zod";
 import { MAX_LIVE_DURATION_MS } from "@nana/shared";
-import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
 
 /**
  * 短视频转 Live Photo（POST /api/live-photo）：把时长不超过 MAX_LIVE_DURATION_MS 的视频条目变成 Live Photo，
  * 用户选的一帧（atMs）作为封面（原件），视频原件成为动态部分（live_video）。转换在 livephoto 任务里完成（见 process.ts）。
  *
- * 成本：每个视频 1 个 livephoto 任务（1 次抽帧 + 1 次 derive），只由用户点击触发；照常经过 UsageGuard
- * （月度费用上限、同一条目的循环熔断）和 MAX_JOB_ATTEMPTS。设备端不认领这种任务（容器处理）。
+ * 成本：每个视频 1 个 livephoto 任务（1 次抽帧 + 1 次 derive），只由用户点击触发；受 MAX_JOB_ATTEMPTS 限制。设备端不认领这种任务（容器处理）。
  */
 
 type Bindings = { Bindings: Env };
@@ -31,7 +29,6 @@ livephoto.post("/", async (c) => {
 	const duration = row.duration_ms ?? 0;
 	if (duration <= 0 || duration > MAX_LIVE_DURATION_MS) return c.json({ error: "video too long" }, 400);
 	if (atMs >= duration) return c.json({ error: "bad at-ms" }, 400);
-	if (await guardStub(env).isTripped()) return c.json({ error: "guard tripped" }, 503);
 
 	// 已经有一个正在排队 / 运行的转换：不要再建（重复消息会幂等跳过，这里直接拒绝更清楚）
 	const pending = await env.DB.prepare(

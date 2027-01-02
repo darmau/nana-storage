@@ -1,6 +1,5 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, type MockInstance } from "vitest";
-import { guardStub } from "../src/guard";
 import { imageFileName, parsePublicImageUrl } from "../src/imageImport";
 import { authHeaders, mockAccessJwks } from "./helpers";
 
@@ -11,7 +10,6 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-	await guardStub(env).reset();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM jobs"),
 		env.DB.prepare("DELETE FROM asset_files"),
@@ -132,11 +130,4 @@ describe("Worker image import", () => {
 		expect(calls).toEqual([]);
 	});
 
-	it("stops when the cost guard has tripped", async () => {
-		const url = "https://images.example/a.jpg";
-		mockOutbound({ [url]: () => new Response(jpeg()) });
-		await guardStub(env).trip("test");
-		expect((await call({ url, tzOffsetMin: 0 })).status).toBe(503);
-		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM assets").first("n")).toBe(0);
-	});
 });

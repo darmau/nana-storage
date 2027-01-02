@@ -1,31 +1,4 @@
-/**
- * 成本防护只防失控，不按天限制正常用量：每天的容器时长、任务数、上传量只记账和显示。
- * 硬上限是本月（UTC 自然月）容器的估算超额费用（containerCost()，按满载算，比实际账单偏高），
- * 达到月度上限就熔断。默认 DEFAULT_MONTHLY_BUDGET_USD，可以在设置页修改（存在 UsageGuard 里，不会过期）。
- * 其他服务（Workers / DO / D1 / R2）按次计费的部分由 wrangler.jsonc 的速率上限封顶，不熔断。
- */
-export const DEFAULT_MONTHLY_BUDGET_USD = 10;
-/** 设置页能设的月度上限范围，防止手误填成天文数字。 */
-export const MIN_MONTHLY_BUDGET_USD = 1;
-export const MAX_MONTHLY_BUDGET_USD = 500;
-/** 用到上限的这个比例时，设置页标成警示色。 */
-export const BUDGET_WARN_RATIO = 0.8;
-
-/** 同时运行的容器数默认值。批量导入时可以在设置页临时调高（最长 MAX_PROCESSORS_OVERRIDE_MS），最多 PROCESSOR_POOL_SIZE。 */
 export const DEFAULT_PROCESSORS = 4;
-
-/** 临时调高容器数，最长保持这么久。 */
-export const MAX_PROCESSORS_OVERRIDE_MS = 7 * 24 * 3600 * 1000;
-
-/**
- * 同一个条目一小时内的容器运行次数上限，超过就熔断（说明出现了循环）。分两种算：
- *  - 自动重试（任务的第 2、3 次尝试）：正常情况一个任务最多 2 次，超过 MAX_RETRIES_PER_ASSET_PER_HOUR 说明重试计数出了问题；
- *  - 全部运行（包括旋转、编辑、手动重试这些用户操作新建的任务）：上限宽得多，只拦住前端或建任务的代码失控。
- *    同一条目同时只有一个排队的 rotate 任务，每次最多 MASK_DERIVE_TIMEOUT_MS（打码），所以最坏每条目每小时约 1.5 小时容器时间，
- *    之后由熔断和月度上限兜底。
- */
-export const MAX_PROCESS_PER_ASSET_PER_HOUR = 30;
-export const MAX_RETRIES_PER_ASSET_PER_HOUR = 6;
 
 /** 任务最多尝试次数，之后只能手动重试。 */
 export const MAX_JOB_ATTEMPTS = 3;
@@ -33,7 +6,7 @@ export const MAX_JOB_ATTEMPTS = 3;
 /** 处理中的任务超过这么久没有结束，就视为卡死。 */
 export const JOB_STALE_MS = 20 * 60 * 1000;
 
-/** 恢复熔断后每批重新入队的最大任务数。 */
+/** 每批重新入队的最大任务数。 */
 export const RESUME_BATCH = 500;
 
 /**
@@ -41,7 +14,7 @@ export const RESUME_BATCH = 500;
  *  - 租约：设备每次认领任务都续租 DEVICE_LEASE_MS。租约有效时队列消费者直接 ack，任务留在 D1 等设备拉取；
  *    设备消失后租约自动失效，新的消息回到容器。被 ack 掉的任务由每小时 Cron 补发（requeuePending，每次 RESUME_BATCH 个）。
  *  - 设备开着就一直接管：空闲时每 DEVICE_POLL_MS 认领一次（同时续租），每天约 8640 次请求 + 少量 D1 读取，每月不到 $0.1。
- *  - 每次最多认领 DEVICE_CLAIM_MAX 个任务，任务仍受 MAX_JOB_ATTEMPTS 和 UsageGuard 的循环熔断约束。
+ *  - 每次最多认领 DEVICE_CLAIM_MAX 个任务，任务仍受 MAX_JOB_ATTEMPTS约束。
  */
 export const DEVICE_LEASE_MS = 2 * 60_000;
 export const DEVICE_POLL_MS = 10_000;
@@ -57,9 +30,7 @@ export const DEVICE_VERIFY_MAX_BYTES = 2 * 1024 ** 3;
 
 /**
  * 容器数的硬上限：Processor 只会用 proc-0 … proc-(N-1) 这几个 DO 名字，池外的名字拒绝启动容器。
- * 实际同时运行几个由 UsageGuard 分配槽位（默认 DEFAULT_PROCESSORS，临时调高最多到这里）。
- * 最坏情况：32 个容器（1 vCPU / 3 GiB）满载约 $3.2/小时，总量受月度费用上限约束（所有容器的时长加在一起算）：
- * 达到上限后最多再多出正在跑的任务（每个最多 15 分钟，32 个约 $1）。
+ * 实际同时运行几个由 UsageGuard 分配槽位（DEFAULT_PROCESSORS）。
  * 队列的 max_concurrency 要和它保持一致（wrangler.jsonc）。
  */
 export const PROCESSOR_POOL_SIZE = 32;
@@ -168,38 +139,6 @@ export const DUPLICATE_SCAN_PAGE = 10_000;
 export const DUPLICATE_SCAN_MAX = 200_000;
 
 /**
- * 相似照片折叠（时间线，src/stacks.ts）：同一天里背景 / 构图相似的一系列照片折叠成一张封面，右下角 +N。
- * 只用 D1 里已有的指纹（phash + CLIP 向量），不用 Vectorize、不启动容器、没有新的队列或 Cron。
- * 判定是“双阈值”：phash 汉明距离 ≤ STACK_MAX_HAMMING 而且余弦 ≥ STACK_MIN_COSINE。
- * 比重复照片（≤4 / ≥0.96）宽松：系列图主体不同、背景相似。phash 只看明暗布局，主体变化大时
- * 距离能到十几到二十几；CLIP 看语义，同系列通常 ≥ 0.86。两个值要按真实库校准，
- * 改完后在设置页重新整理一次即可全库生效（补建可重跑）。
- */
-export const STACK_MAX_HAMMING = 20;
-export const STACK_MIN_COSINE = 0.86;
-/** 每组最多这么多张：超过就不再往里加（防止白底文档 / 截图并成巨型组）。 */
-export const STACK_MAX_MEMBERS = 100;
-/**
- * 增量（写指纹时顺带分组）的读取上限：当天候选最多 STACK_DAY_MAX 行（窄行，不带向量），
- * 各组代表 + 未成组单张最多 STACK_LEADER_MAX 个向量。超过任一个就跳过这张的分组（交给补建）。
- * 最坏每张约 2500 行 D1 读取（约 $0.0025），典型几十到几百行；0 容器费用。
- */
-export const STACK_DAY_MAX = 2000;
-export const STACK_LEADER_MAX = 500;
-/**
- * 存量补建：只由用户在设置页点击触发，前端顺序请求（每次一个 chunk，最多 STACK_BACKFILL_REQUESTS 次，出错即停）。
- * 每个 chunk 最多 STACK_BACKFILL_DAYS 天、累计读 STACK_BACKFILL_ROWS 行照片；超过 STACK_BACKFILL_DAY_MAX 张的天跳过。
- * 全库一次性成本约每张照片 2 行读取（assets + asset_fp）加少量写入，38 万张约 $1–2 的 D1 费用，0 容器费用。
- */
-export const STACK_BACKFILL_DAYS = 40;
-export const STACK_BACKFILL_ROWS = 12_000;
-export const STACK_BACKFILL_DAY_MAX = 5000;
-/** 补建的并发锁：一个 chunk 正在跑时拒绝第二个（前端本来就顺序请求，这只是保险）。 */
-export const STACK_BACKFILL_LOCK_MS = 120_000;
-/** 前端一次点击最多连续请求这么多个 chunk（38 万张约几十个 chunk），到上限就停，可以再点继续。 */
-export const STACK_BACKFILL_REQUESTS = 600;
-
-/**
  * 自定义主题：最多 SMART_SET_MAX 个，每个最多 SMART_SET_MAX_EXAMPLES 个样本（正 + 负）。
  * 每个主题是一个逻辑回归分类器（apps/worker/src/smartset-model.ts），分数 p 在 0–1 之间。它只负责建议，
  * 照片放进哪个相册由用户在“结果”里手动挑，所以样本保持小规模。
@@ -241,7 +180,7 @@ export const SMART_SET_MAX_FOLDERS = 50;
 export const SMART_SET_REFRESH_LOCK_MS = 60_000;
 
 /**
- * 每小时 Cron 自动更新标记有变化的主题（和点“更新建议”一样），每次最多 SMART_SET_CRON_BATCH 个，逐个运行，熔断时跳过。
+ * 每小时 Cron 自动更新标记有变化的主题（和点“更新建议”一样），每次最多 SMART_SET_CRON_BATCH 个，逐个运行。
  * 标记在 SMART_SET_CRON_QUIET_MS 内还有变化的先不动，等用户标完。没有变化的主题不重跑（新照片处理完时已经打过分），不会自我触发。
  * 最坏情况每天 24 × 3 = 72 次全库扫描，5 万张时约 360 万行 D1 读取，在每月 250 亿行的额度内。
  */
@@ -278,7 +217,7 @@ export const FACE_MATCH_VOTE_TOP_K = 3;
 export const FACE_MATCH_MARGIN = 0.05;
 
 /**
- * 每小时 Cron 处理推迟的和还没识别的脸（新照片的脸在 process 任务里当场识别），每次最多 FACE_CRON_BATCH 张，熔断时跳过，不会自我触发。
+ * 每小时 Cron 处理推迟的和还没识别的脸（新照片的脸在 process 任务里当场识别），每次最多 FACE_CRON_BATCH 张，不会自我触发。
  * 最坏情况每天 24 × 300 = 7200 次 Vectorize 查询（5 万张脸的库每次查询约 512 维：每天约 370 万查询维度，在每月 5000 万的额度内）。
  * Vectorize 补写（faces.indexed = 0）同样每次最多 FACE_CRON_BATCH 条。
  */
@@ -317,7 +256,7 @@ export const COMPRESS_MAX_BYTES = 400 * 1024 ** 2;
 export const COMPRESS_BATCH_MAX = 500;
 /**
  * 单张的硬超时：1 vCPU 上解码 + 编码 1 亿像素约 20–40 秒，再加上校验（完整解码一遍、缩小比对）。
- * 每张 1 次容器调用，一般 3–20 秒；总量受月度费用上限约束。
+ * 每张 1 次容器调用，一般 3–20 秒。
  */
 export const COMPRESS_TIMEOUT_MS = 3 * 60_000;
 /** 压缩后的图和编码前的图（已按要求缩放）缩到长边 1024 后，逐像素平均差值（0–255）超过它时重试无损编码，仍超限则保留原图。Q92 通常在 0.5 以下。 */
@@ -343,7 +282,7 @@ export const COMPRESS_HARD_SKIPS: readonly CompressSkipReason[] = ["not-jpeg", "
  * 拼接：选中的 2–COMPOSE_STITCH_MAX 张照片纵向或横向拼成一张新照片；切割：一张照片切成 2–COMPOSE_SPLIT_MAX 张。
  * 新照片的原件是重新生成的 JPEG（COMPOSE_JPEG_QUALITY，sRGB），按照片现在的样子（方向、用户旋转、裁切）处理；
  * 拼接时每张按比例缩到最窄（纵向）/ 最矮（横向）的那张，不放大、没有留白。全部新照片处理好之后，原照片移进回收站。
- * 每张新照片 1 个 compose 任务：1 次 compose + 1 次 derive（和上传的照片一样的处理）。只由用户点击触发。
+ * 同组共享 1 次 compose，每张新照片独立运行 1 次 derive（和上传的照片一样的处理）。只由用户点击触发。
  */
 export const COMPOSE_STITCH_MAX = 20;
 export const COMPOSE_SPLIT_MAX = 10;

@@ -30,11 +30,11 @@
           ├─ Hono API + React 前端（静态资源）
           ├─ D1      元数据
           ├─ R2      原件、派生文件
-          ├─ KV      下载清单、上限配置
+          ├─ KV      下载清单
           ├─ Queue   后台处理任务
           ├─ Vectorize  人脸的向量索引
           ├─ Durable Object: Processor  ──> Container（libvips / exiftool / LibRaw / ffmpeg，无外网）
-          ├─ Durable Object: UsageGuard     用量记账与熔断
+          ├─ Durable Object: UsageGuard     任务调度与用量统计
           └─ Cron    每小时补写索引等、每天清理回收站
 ```
 
@@ -52,7 +52,7 @@
 
 - 结构上避免循环：不使用 Durable Object alarm、不使用 R2 事件通知，队列消费者不会自己重新投递。
 - 容器数量固定（默认同时 4 个，池子最多 32 个）、空闲后自动停止、每个任务都有硬超时；每个任务最多尝试 3 次。
-- `UsageGuard` 记录每天的用量（只显示，不限制）；本月容器的估算费用达到月度上限（默认 $10，设置页可改）或者发现循环处理时熔断，暂停后台处理和上传；上传时估算这一批的容器费用，大批量建议用设备端处理。
+- 上传时估算这一批的容器费用，大批量建议用设备端处理。
 - `pnpm check:cost-rules` 对这些规则做静态检查，CI 里也会运行。
 
 完整规则见 [CLAUDE.md](CLAUDE.md)。

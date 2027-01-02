@@ -30,7 +30,6 @@ import {
 } from "@nana/shared";
 import { topicTags } from "./topic-tags";
 import { NO_STORE } from "./dbcache";
-import { guardStub } from "./guard";
 import { TagName, TypeParam, andType, page, typeCondition } from "./library";
 import type { Fingerprint } from "./processor";
 import { type Classifier, decodeClassifier, encodeClassifier, score, trainClassifier } from "./smartset-model";
@@ -895,10 +894,9 @@ export async function refreshSmartSet(env: Env, setId: string): Promise<{ sugges
 
 /**
  * 每小时 Cron：标记有变化（或从没训练过）、而且已经 SMART_SET_CRON_QUIET_MS 没再改的主题，自动更新。
- * 只挑有正例的；每次最多 SMART_SET_CRON_BATCH 个，逐个运行；熔断时跳过。正在手动更新的会被锁跳过。
+ * 只挑有正例的；每次最多 SMART_SET_CRON_BATCH 个，逐个运行。正在手动更新的会被锁跳过。
  */
 export async function refreshStaleSmartSets(env: Env): Promise<number> {
-	if (await guardStub(env).isTripped()) return 0;
 	const now = Date.now();
 	const { results } = await env.DB.prepare(
 		`SELECT s.id FROM smart_sets s

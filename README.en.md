@@ -16,7 +16,7 @@ Originals and thumbnails live in your own R2 bucket, and every page and file sit
 - **Search**: by file name and description, with filters for date, type, camera and favorites.
 - **Map**: photos are clustered by location. The base map comes from OpenFreeMap (worldwide, free, kept up to date), and place names follow the UI language.
 - **People**: faces are detected and grouped by person, and you can name, merge and correct the groups. This can be turned off; see [License](#license).
-- **Similar and duplicate photos**: find duplicates and browse similar photos. "Themes" suggest photos by subject (dogs, cars…), and you choose which ones go into an album.
+- **Duplicates and themes**: find duplicate photos. "Themes" suggest photos by subject (dogs, cars…), and you choose which ones go into an album.
 - **Device processing** (optional): process photos on your own computer with Docker instead of in Cloud containers. It can read originals straight from a local folder, which saves container costs.
 - **Also**: Simplified Chinese / English UI, dark mode, and add-to-home-screen (PWA).
 
@@ -30,11 +30,11 @@ Browser ──> Cloudflare Access (one-time PIN by email, one allowed address)
            ├─ Hono API + React frontend (static assets)
            ├─ D1         metadata
            ├─ R2         originals and derived files
-           ├─ KV         download manifests, limit settings
+           ├─ KV         download manifests
            ├─ Queue      background processing jobs
-           ├─ Vectorize  vector indexes for similar photos and faces
+           ├─ Vectorize  face vector index
            ├─ Durable Object: Processor  ──> Container (libvips / exiftool / LibRaw / ffmpeg, no internet)
-           ├─ Durable Object: UsageGuard     usage accounting and circuit breaker
+           ├─ Durable Object: UsageGuard     scheduling and usage tracking
            └─ Cron       hourly index catch-up etc., daily trash cleanup
 ```
 
@@ -52,7 +52,7 @@ There is a single Worker. Each upload goes into a queue. A container then reads 
 
 - Loops are ruled out by design: no Durable Object alarms, no R2 event notifications, and queue consumers never re-enqueue work themselves.
 - The container pool is fixed (4 concurrent by default, at most 32 in the pool). Containers stop when idle, every job has a hard timeout, and each job is attempted at most 3 times.
-- `UsageGuard` records daily usage (for display only, not as a limit). It trips, pausing background processing and uploads, when the month's estimated container cost reaches the monthly cap ($10 by default, adjustable in Settings) or when it detects a processing loop. Uploads show an estimated container cost for the batch and suggest device processing for large batches.
+- Uploads show an estimated container cost for the batch and suggest device processing for large batches.
 - `pnpm check:cost-rules` checks these rules statically and runs in CI.
 
 The full rules are in [CLAUDE.md](CLAUDE.md) (in Chinese).

@@ -76,7 +76,7 @@
 		}
 	],
 	// ---- 队列：批量压到最小；死信队列不配消费者，只供人工查看。
-	//   max_concurrency = PROCESSOR_POOL_SIZE（32）：真正同时用容器的只有 limits.processors 个（默认 4），
+	//   max_concurrency = PROCESSOR_POOL_SIZE（32）：真正同时用容器的只有 DEFAULT_PROCESSORS 个（4），
 	//     由 UsageGuard 分配槽位，其余消费者在 UsageGuard 里等（最多 SLOT_WAIT_MS，不轮询、不耗 CPU），
 	//     等不到就 busy，消息延迟 60 秒后重投。
 	//   max_retries 100（平台上限）：任务本身失败最多重试 2 次（MAX_JOB_ATTEMPTS 在 D1 里记），其余留给 busy 和 recheck。
@@ -121,8 +121,8 @@
 	//   Processor —— 每个实例挂一个容器。DO 管理的容器不支持 max_instances，
 	//                 所以上限靠：Worker 只使用固定的 PROCESSOR_POOL_SIZE（32）个名字，
 	//                 且 Processor 在启动容器前校验自己是否是这几个名字之一；
-	//                 平时同时只用 limits.processors 个（默认 4，UsageGuard 分配槽位）。
-	//   UsageGuard —— 单例，每日用量记账 + 熔断。两者都不使用 alarm。
+	//                 平时同时只用 DEFAULT_PROCESSORS 个（4，UsageGuard 分配槽位）。
+	//   UsageGuard —— 单例，容器调度、设备租约与用量统计。两者都不使用 alarm。
 	"durable_objects": {
 		"bindings": [
 			{
@@ -162,7 +162,7 @@
 	// ---- 已登录 API 的速率上限（防止自己的前端 bug 失控）。
 	//   API_LIMITER  3000/分钟：首次导入 20 万张约需 80 万次请求；全天跑满约 430 万次 ≈ $1.3/天。
 	//   FILE_LIMITER 6000/分钟：只用于 GET /api/a/*（缩略图等）和地图的瓦片、字体、图标。快速滚动/拖动时间线一分钟会加载几千张缩略图；
-	//                全天跑满约 860 万次 ≈ Workers $2.6 + R2 读取 $3.1 ≈ $5.7/天（不熔断，靠这个上限封顶）。
+	//                全天跑满约 860 万次 ≈ Workers $2.6 + R2 读取 $3.1 ≈ $5.7/天。
 	"ratelimits": [
 		{
 			"name": "API_LIMITER",

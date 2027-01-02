@@ -1,6 +1,5 @@
 import { SELF, env } from "cloudflare:test";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
-import { guardStub } from "../src/guard";
 import { baseName, isCdnUrl, parseEmbed, parsePostUrl, postTime } from "../src/instagram";
 import { authHeaders, mockAccessJwks } from "./helpers";
 
@@ -11,7 +10,6 @@ beforeAll(() => {
 });
 
 beforeEach(async () => {
-	await guardStub(env).reset();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM jobs"),
 		env.DB.prepare("DELETE FROM instagram_imports"),
@@ -207,12 +205,4 @@ describe("instagram import", () => {
 		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM assets").first("n")).toBe(0);
 	});
 
-	it("stops when the cost guard has tripped", async () => {
-		mockOutbound({ [CDN(1)]: () => new Response(jpeg(7)) });
-		await env.DB.prepare("INSERT INTO folders (id, parent_id, name, created_at) VALUES ('f1', NULL, 'Instagram', 0)").run();
-		await guardStub(env).trip("test");
-		const r = await call("/item", { mediaId: "1", url: CDN(1), name: "a-20261103-01", folderId: "f1", takenAt: 0, tzOffsetMin: 0 });
-		expect(r.status).toBe(503);
-		expect(await env.DB.prepare("SELECT COUNT(*) AS n FROM assets").first("n")).toBe(0);
-	});
 });

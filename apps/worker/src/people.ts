@@ -30,7 +30,6 @@ import {
 	type CleanupPlanItem,
 	type CleanupVectorFace,
 } from "./face-cleanup";
-import { guardStub } from "./guard";
 import { andType, offsetOf, page, TypeParam, typeCondition } from "./library";
 import type { FaceScan } from "./processor";
 import { asInt8, base64ToBytes, blobOf, normalize } from "./similar";
@@ -196,7 +195,7 @@ export async function saveFaces(env: Env, assetId: string, scan: FaceScan | null
 
 	const now = Date.now();
 	const spriteKey = parsed.sprite ? derivedKey(assetId, "faces", rev, "webp") : null;
-	if (spriteKey && parsed.sprite) await env.PHOTOS.put(spriteKey, parsed.sprite, { httpMetadata: { contentType: "image/webp" } });
+	if (spriteKey && parsed.sprite) await env.PHOTOS.put(spriteKey, parsed.sprite, { storageClass: "Standard", httpMetadata: { contentType: "image/webp" } });
 
 	// 打码盖住的脸只记录，不参与识别（见 applyMaskToFaces）
 	const mask = await maskOf(env, assetId);
@@ -447,11 +446,11 @@ export const FACE_DEFER_MS = 6 * 3600_000;
 
 /**
  * 每小时 Cron：补写没进 Vectorize 的人脸，再识别漏掉的（state 0）和推迟超过 FACE_DEFER_MS 的（state 1，这次就此结束），
- * 合计每次最多 FACE_CRON_BATCH 张；最后删掉已经没有脸的未命名人物。熔断时跳过，不会自我触发。
+ * 合计每次最多 FACE_CRON_BATCH 张；最后删掉已经没有脸的未命名人物。不会自我触发。
  */
 export async function recognizePendingFaces(env: Env, now = Date.now()): Promise<{ indexed: number; recognized: number }> {
 	const index = faceIndex(env);
-	if (!index || (await guardStub(env).isTripped())) return { indexed: 0, recognized: 0 };
+	if (!index) return { indexed: 0, recognized: 0 };
 
 	const { results: unindexed } = await env.DB.prepare(
 		`SELECT id, embedding FROM faces WHERE indexed = 0 AND state != ${FACE_STATE.ignored} ORDER BY created_at LIMIT ?`,
@@ -783,11 +782,10 @@ const UNASSIGN = `person_id = NULL, assigned = ${ASSIGNED.none},
 
 /**
  * 当场重新识别否认后移出来的脸，最多 FACE_REJECT_RECOGNIZE_MAX 张（只由用户操作触发），剩下的和失败的留在 pending，由每小时的 Cron 处理。
- * 熔断时和 Cron 一样跳过。
  */
 async function recognizeRejected(env: Env, faceIds: string[]) {
 	const ids = faceIds.slice(0, FACE_REJECT_RECOGNIZE_MAX);
-	if (!ids.length || !faceIndex(env) || (await guardStub(env).isTripped())) return;
+	if (!ids.length || !faceIndex(env)) return;
 	try {
 		for (const id of ids) await recognizeFace(env, id, false);
 	} catch (e) {

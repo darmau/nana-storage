@@ -2,7 +2,7 @@ import type { QueryClient } from "@tanstack/react-query";
 import { INSTAGRAM_FOLDER } from "@nana/shared";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { api, ApiError, errorText } from "../api";
+import { api, errorText } from "../api";
 import { t } from "../i18n";
 import { invalidateLibrary } from "../library/actions";
 import { armLibrarySync } from "../library/sync";
@@ -104,11 +104,6 @@ function ImportDialog({ qc, openFolder, onClose }: { qc: QueryClient; openFolder
 			} catch (e) {
 				failed++;
 				error = errorText(e);
-				// 成本防护触发了：剩下的也一样会被拒绝
-				if (e instanceof ApiError && e.code === "guard tripped") {
-					failed += post.items.length - i - 1;
-					break;
-				}
 			}
 		}
 		if (imported) {

@@ -8,7 +8,6 @@ import { authHeaders, mockAccessJwks } from "./helpers";
 beforeAll(() => mockAccessJwks());
 
 beforeEach(async () => {
-	await guardStub(env).reset();
 	await guardStub(env).setProcessingMode("prefer");
 	await guardStub(env).detachDevice();
 	await guardStub(env).clearDeviceSkipped();
@@ -145,13 +144,6 @@ describe("device lease", () => {
 		expect(json.device).toMatchObject({ name: "mac" });
 	});
 
-	it("refuses to attach or claim while the guard is tripped", async () => {
-		await seed("A2");
-		await guardStub(env).trip("test");
-		expect((await call("POST", "/device/attach", { name: "mac" })).status).toBe(409);
-		expect((await call("POST", "/device/claim", { name: "mac", max: 4 })).status).toBe(409);
-		expect(await job("J-A2")).toMatchObject({ status: "pending", attempts: 0 });
-	});
 });
 
 describe("device jobs", () => {

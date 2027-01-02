@@ -47,4 +47,4 @@ export const SCENARIOS = [1_000, 10_000, 50_000].map(scenario);
 export const usd = (n: number) => (n < 0.01 && n > 0 ? "< $0.01" : `$${n.toFixed(2)}`);
 
 export { PRICING };
-export { DEFAULT_MONTHLY_BUDGET_USD, DEFAULT_PROCESSORS, MAX_JOB_ATTEMPTS } from "../../../packages/shared/src/limits.ts";
+export { DEFAULT_PROCESSORS, MAX_JOB_ATTEMPTS } from "../../../packages/shared/src/limits.ts";

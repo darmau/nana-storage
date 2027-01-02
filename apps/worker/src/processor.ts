@@ -37,7 +37,7 @@ import {
 
 const PORT = 8080;
 const HEALTH_ATTEMPTS = 50; // × 200ms ≈ 10 秒
-/** 自定义实例规格，和 PRICING.containers 一致（费用估算和月度熔断都按它算）。 */
+/** 自定义实例规格，和 PRICING.containers 一致（费用估算按它算）。 */
 const INSTANCE = {
 	vcpu: PRICING.containers.vcpu,
 	memoryMib: PRICING.containers.memoryGib * 1024,
@@ -145,11 +145,11 @@ export interface ComposeInput {
 }
 export type ComposeOp =
 	| { mode: "stitch"; direction: ComposeDirection }
-	| { mode: "split"; direction: ComposeDirection; from: number; to: number };
-/** 拼接 / 切割（lib.mjs 的 composeTask）。inputs 是各个输入的校验和（完整性校验），out 是生成的 JPEG。 */
+	| { mode: "split"; direction: ComposeDirection; pieces: { from: number; to: number }[] };
+/** 拼接 / 切割（lib.mjs 的 composeTask）。inputs 是各个输入的校验和（完整性校验），outputs 按切片顺序排列。 */
 export interface ComposeOutput {
 	inputs: { sha256: string; size: number; crc32: number }[];
-	out: { sha256: string; size: number; crc32: number; width: number; height: number };
+	outputs: { sha256: string; size: number; crc32: number; width: number; height: number }[];
 }
 
 const poolName = (i: number) => `proc-${i}`;
@@ -217,7 +217,7 @@ export class Processor extends DurableObject<Env> {
 		const started = Date.now();
 		// 空闲收尾时间事后结算：上一个容器在最后一个任务结束后最多再跑 CONTAINER_INACTIVITY_MS，
 		// 实际停得更早时（下一次启动比这更早到来就说明它已经停了）只记实际间隔。
-		// 这样无论运行时多久停掉空闲容器，记账都接近真实值，也不会因为高估而误触发熔断。
+		// 这样无论运行时多久停掉空闲容器，记账都接近真实值。
 		let tailSeconds = 0;
 		const seconds = () => (Date.now() - started) / 1000 + tailSeconds;
 		const fail = (error: unknown): Result<T> => ({ ok: false, error: String(error).slice(0, 2000), containerSeconds: seconds() });
@@ -311,13 +311,13 @@ export class Processor extends DurableObject<Env> {
 				};
 				const body = checkMask(await res.json<Body>());
 				const preview = base64ToBytes(body.preview ?? "");
-				await this.env.PHOTOS.put(input.previewKey, preview, { httpMetadata });
+				await this.env.PHOTOS.put(input.previewKey, preview, { storageClass: "Standard", httpMetadata });
 				const previewSize = preview.byteLength;
 				const thumb = base64ToBytes(body.thumb);
-				await this.env.PHOTOS.put(input.thumbKey, thumb, { httpMetadata });
+				await this.env.PHOTOS.put(input.thumbKey, thumb, { storageClass: "Standard", httpMetadata });
 				if ((input.crop || input.mask) && input.baseKey) {
 					if (!body.base) throw new Error("derive returned no base image");
-					await this.env.PHOTOS.put(input.baseKey, base64ToBytes(body.base), { httpMetadata });
+					await this.env.PHOTOS.put(input.baseKey, base64ToBytes(body.base), { storageClass: "Standard", httpMetadata });
 				}
 				return {
 					meta: body.meta,
@@ -362,7 +362,7 @@ export class Processor extends DurableObject<Env> {
 				const fixed = new FixedLengthStream(body.out.size);
 				const [, written] = await Promise.all([
 					rest.pipeTo(fixed.writable),
-					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: "video/mp4" }, sha256: body.out.sha256 }),
+					this.env.PHOTOS.put(outputKey, fixed.readable, { storageClass: "Standard", httpMetadata: { contentType: "video/mp4" }, sha256: body.out.sha256 }),
 				]);
 				if (written.size !== body.out.size) throw new Error("transcode output size mismatch");
 				return body;
@@ -390,7 +390,7 @@ export class Processor extends DurableObject<Env> {
 				const fixed = new FixedLengthStream(body.out.size);
 				const [, written] = await Promise.all([
 					rest.pipeTo(fixed.writable),
-					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: "image/jpeg" }, sha256: body.out.sha256 }),
+					this.env.PHOTOS.put(outputKey, fixed.readable, { storageClass: "Standard", httpMetadata: { contentType: "image/jpeg" }, sha256: body.out.sha256 }),
 				]);
 				if (written.size !== body.out.size) throw new Error("poster output size mismatch");
 				return body;
@@ -427,7 +427,7 @@ export class Processor extends DurableObject<Env> {
 				const fixed = new FixedLengthStream(body.out.size);
 				const [, written] = await Promise.all([
 					rest.pipeTo(fixed.writable),
-					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: body.out.mime ?? "image/webp" }, sha256: body.out.sha256 }),
+					this.env.PHOTOS.put(outputKey, fixed.readable, { storageClass: "Standard", httpMetadata: { contentType: body.out.mime ?? "image/webp" }, sha256: body.out.sha256 }),
 				]);
 				if (written.size !== body.out.size) throw new Error("compress output size mismatch");
 				return { ...body, skipped: null };
@@ -436,10 +436,10 @@ export class Processor extends DurableObject<Env> {
 	}
 
 	/**
-	 * 拼接 / 切割：几个输入首尾相接发给容器，容器返回 JSON + 生成的 JPEG，后半段直接流进 R2 的 outputKey（一个新 key）。
+	 * 拼接 / 切割：几个输入首尾相接发给容器，容器返回 JSON + 生成的 JPEG，按长度分别流进 R2 的新 key。
 	 * R2 按容器算的 sha256 校验写入的字节。要不要用它由调用方（src/compose.ts）决定。
 	 */
-	async compose(inputs: ComposeInput[], op: ComposeOp, outputKey: string): Promise<Result<ComposeOutput>> {
+	async compose(inputs: ComposeInput[], op: ComposeOp, outputKeys: string[]): Promise<Result<ComposeOutput>> {
 		const specs = inputs.map((i) => ({ kind: i.kind, rotation: i.rotation, crop: i.crop && [i.crop.x, i.crop.y, i.crop.w, i.crop.h].join(",") }));
 		return this.call(
 			"compose",
@@ -458,13 +458,14 @@ export class Processor extends DurableObject<Env> {
 				if (!res.body || !(total > jsonLength && jsonLength > 0)) throw new Error("compose returned a malformed stream");
 				const { head, rest } = await splitStream(res.body, jsonLength);
 				const body = JSON.parse(new TextDecoder().decode(head)) as ComposeOutput;
-				if (total - jsonLength !== body.out.size) throw new Error("compose returned a wrong length");
-				const fixed = new FixedLengthStream(body.out.size);
-				const [, written] = await Promise.all([
-					rest.pipeTo(fixed.writable),
-					this.env.PHOTOS.put(outputKey, fixed.readable, { httpMetadata: { contentType: "image/jpeg" }, sha256: body.out.sha256 }),
-				]);
-				if (written.size !== body.out.size) throw new Error("compose output size mismatch");
+				const { outputs } = body;
+				if (!Array.isArray(outputs) || outputs.length !== outputKeys.length ||
+					outputs.some((o) => !Number.isSafeInteger(o.size) || o.size <= 0) ||
+					total - jsonLength !== outputs.reduce((sum, o) => sum + o.size, 0)) {
+					await rest.cancel();
+					throw new Error("compose returned invalid output sizes");
+				}
+				await writeComposedFiles(this.env.PHOTOS, rest, outputKeys, outputs);
 				return body;
 			},
 		);
@@ -480,6 +481,40 @@ export class Processor extends DurableObject<Env> {
 		await container.destroy();
 		await this.ctx.storage.delete("lastTaskEnd");
 		return true;
+	}
+}
+
+/** JPEG 边界可能落在任意网络分块内。按顺序写入，只保留当前分块尚未消费的部分。 */
+export async function writeComposedFiles(bucket: R2Bucket, stream: ReadableStream<Uint8Array>, keys: string[], outputs: ComposeOutput["outputs"]) {
+	const reader = stream.getReader();
+	let chunk: Uint8Array | undefined;
+	try {
+		for (const [i, out] of outputs.entries()) {
+			let left = out.size;
+			const piece = new ReadableStream<Uint8Array>({
+				async pull(controller) {
+					if (!chunk?.length) {
+						const next = await reader.read();
+						if (next.done) throw new Error("compose stream ended early");
+						chunk = next.value;
+					}
+					const take = Math.min(left, chunk.length);
+					controller.enqueue(chunk.subarray(0, take));
+					chunk = chunk.subarray(take);
+					left -= take;
+					if (!left) controller.close();
+				},
+			});
+			const fixed = new FixedLengthStream(out.size);
+			const [, written] = await Promise.all([
+				piece.pipeTo(fixed.writable),
+				bucket.put(keys[i]!, fixed.readable, { storageClass: "Standard", httpMetadata: { contentType: "image/jpeg" }, sha256: out.sha256 }),
+			]);
+			if (written.size !== out.size) throw new Error("compose output size mismatch");
+		}
+		if (chunk?.length || !(await reader.read()).done) throw new Error("extra compose output");
+	} finally {
+		await reader.cancel().catch(() => {});
 	}
 }
 

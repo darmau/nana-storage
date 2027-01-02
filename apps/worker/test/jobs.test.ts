@@ -1,6 +1,6 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { JOB_STALE_MS, MAX_JOB_ATTEMPTS, MAX_PROCESS_PER_ASSET_PER_HOUR, RESUME_BATCH, UPLOAD_ACTIVE_MS } from "@nana/shared";
+import { JOB_STALE_MS, MAX_JOB_ATTEMPTS, DEFAULT_PROCESSORS, RESUME_BATCH, UPLOAD_ACTIVE_MS } from "@nana/shared";
 import { guardStub } from "../src/guard";
 import { createJob, handleJobMessage, handlers, moreWorkExpected, requeuePending } from "../src/jobs";
 
@@ -48,9 +48,6 @@ describe("createJob", () => {
 });
 
 describe("queue consumer", () => {
-	beforeEach(async () => {
-		await guardStub(env).reset();
-	});
 	afterEach(() => {
 		delete handlers.process;
 	});
@@ -88,32 +85,6 @@ describe("queue consumer", () => {
 		expect(asset!.status).toBe("failed");
 	});
 
-	it("skips work while the guard is tripped and keeps the job pending", async () => {
-		let calls = 0;
-		handlers.process = async () => {
-			calls++;
-			return { containerSeconds: 1 };
-		};
-		await seed("j3");
-		await guardStub(env).trip("test");
-		expect(await handleJobMessage({ jobId: "j3" }, env)).toBe("ack");
-		expect(calls).toBe(0);
-		const row = await jobRow("j3");
-		expect(row!.status).toBe("pending");
-		expect(row!.attempts).toBe(0);
-	});
-
-	it("does not consume an attempt when the guard refuses the reservation", async () => {
-		handlers.process = async () => ({ containerSeconds: 1 });
-		// 同一个条目反复处理会被 UsageGuard 拒绝（疑似循环）
-		for (let i = 0; i < MAX_PROCESS_PER_ASSET_PER_HOUR; i++) await guardStub(env).reserveJob("asset-j4");
-		await seed("j4", "asset-j4");
-		expect(await handleJobMessage({ jobId: "j4" }, env)).toBe("ack");
-		const row = await jobRow("j4");
-		expect(row!.status).toBe("pending");
-		expect(row!.attempts).toBe(0);
-	});
-
 	it("records container seconds from failed attempts too", async () => {
 		const before = (await guardStub(env).status()).month.containerSeconds;
 		handlers.process = async () => {
@@ -130,15 +101,13 @@ describe("queue consumer", () => {
 			calls++;
 			return { containerSeconds: 1 };
 		};
-		await guardStub(env).setProcessorsOverride(1, 3600_000);
-		const held = await guardStub(env).acquireSlot(0);
-		expect(held.ok).toBe(true);
+		const held = await Promise.all(Array.from({ length: DEFAULT_PROCESSORS }, () => guardStub(env).acquireSlot(0)));
+		expect(held.every((slot) => slot.ok)).toBe(true);
 		await seed("j6");
 		try {
 			expect(await handleJobMessage({ jobId: "j6" }, env, { slotWaitMs: 50 })).toBe("busy");
 		} finally {
-			if (held.ok) await guardStub(env).releaseSlot(held.lease);
-			await env.KV.delete("guard:limits-override");
+			for (const slot of held) if (slot.ok) await guardStub(env).releaseSlot(slot.lease);
 		}
 		expect(calls).toBe(0);
 		expect(await jobRow("j6")).toMatchObject({ status: "pending", attempts: 0 });

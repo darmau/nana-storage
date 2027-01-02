@@ -121,7 +121,7 @@ describe("HTTP layer", () => {
 	});
 
 	it("rejects unauthenticated requests to the API and to static assets", async () => {
-		for (const path of ["/api/me", "/", "/index.html", "/api/guard"]) {
+		for (const path of ["/api/me", "/", "/index.html", "/api/usage"]) {
 			const res = await SELF.fetch(`http://example.com${path}`);
 			expect(res.status, path).toBe(403);
 		}
@@ -163,7 +163,7 @@ describe("HTTP layer", () => {
 	});
 
 	it("rejects mutations without the CSRF header", async () => {
-		const res = await SELF.fetch("http://example.com/api/guard/resume", {
+		const res = await SELF.fetch("http://example.com/api/jobs/requeue", {
 			method: "POST",
 			headers: await auth({ Origin: "http://example.com" }),
 		});
@@ -171,7 +171,7 @@ describe("HTTP layer", () => {
 	});
 
 	it("rejects cross-origin mutations", async () => {
-		const res = await SELF.fetch("http://example.com/api/guard/resume", {
+		const res = await SELF.fetch("http://example.com/api/jobs/requeue", {
 			method: "POST",
 			headers: await auth({ Origin: "https://evil.example", "X-Requested-With": "nana" }),
 		});
@@ -179,7 +179,7 @@ describe("HTTP layer", () => {
 	});
 
 	it("accepts same-origin mutations with the header", async () => {
-		const res = await SELF.fetch("http://example.com/api/guard/resume", {
+		const res = await SELF.fetch("http://example.com/api/jobs/requeue", {
 			method: "POST",
 			headers: await auth({ Origin: "http://example.com", "X-Requested-With": "nana" }),
 		});
@@ -197,7 +197,7 @@ describe("HTTP layer", () => {
 		expect(res.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
 		expect(res.headers.get("access-control-allow-credentials")).toBe("true");
 		expect((await preflight("chrome-extension://attacker", "/api/imports/image")).status).toBe(403);
-		expect((await preflight(EXTENSION_ORIGIN, "/api/guard/resume")).status).toBe(403);
+		expect((await preflight(EXTENSION_ORIGIN, "/api/jobs/requeue")).status).toBe(403);
 		expect((await preflight(EXTENSION_ORIGIN, "/api/folders", "GET")).status).toBe(204);
 	});
 
@@ -216,7 +216,7 @@ describe("HTTP layer", () => {
 		expect(imported.status).toBe(400);
 		expect(imported.headers.get("access-control-allow-origin")).toBe(EXTENSION_ORIGIN);
 
-		const other = await SELF.fetch("http://example.com/api/guard/resume", {
+		const other = await SELF.fetch("http://example.com/api/jobs/requeue", {
 			method: "POST",
 			headers: await auth({ Origin: EXTENSION_ORIGIN, "X-Requested-With": "nana" }),
 		});

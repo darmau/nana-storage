@@ -31,7 +31,6 @@ const CONDITIONAL: [RegExp, VersionGroup[]][] = [
 	[/^\/api\/folders$/, ["library"]],
 	[/^\/api\/folders\/[^/]+(\/assets)?$/, ["library"]],
 	[/^\/api\/(bursts|albums)\/[^/]+\/assets$/, ["library"]],
-	[/^\/api\/stacks\/[^/]+\/assets$/, ["library"]],
 	[/^\/api\/albums(\/[^/]+)?$/, ["library"]],
 	[/^\/api\/(favorites|archive|trash|recent|kaleidoscope)\/assets$/, ["library"]],
 	[/^\/api\/search(\/cameras)?$/, ["library", "smart_sets"]],

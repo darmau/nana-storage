@@ -2,7 +2,6 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { UPLOAD_PART_BYTES } from "@nana/shared";
 import { ensureFolderPath } from "./folders";
-import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
 import { originalKey } from "./keys";
 import { deleteAssetsPermanently } from "./purge";
@@ -134,11 +133,6 @@ uploads.post("/", async (c) => {
 	const dup = await existingAsset(env, body.files.map((f) => f.sha256));
 	if (dup.found.size) return c.json({ error: "duplicate", existingAssetId: [...dup.found.values()][0] }, 409);
 
-	const total = body.files.reduce((a, f) => a + f.size, 0);
-	if (!(await guardStub(env).reserveUpload(total))) {
-		return c.json({ error: "guard tripped" }, 503);
-	}
-
 	// 重新上传了中断的条目里的文件：用新的条目替换它（每组文件最多 3 个，所以最多删 3 个条目）
 	for (const assetId of dup.abandoned) {
 		await removeAbandoned(env, assetId);
@@ -161,6 +155,7 @@ uploads.post("/", async (c) => {
 			const fileId = ulid();
 			const key = originalKey(body.kind, assetId, fileId);
 			const mpu = await env.PHOTOS.createMultipartUpload(key, {
+				storageClass: "Standard",
 				httpMetadata: { contentType: "application/octet-stream" },
 			});
 			rows.push({ f, fileId, key, mpu, uploadId: ulid() });

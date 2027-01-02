@@ -1,6 +1,5 @@
 import { env } from "cloudflare:test";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { guardStub } from "../src/guard";
 import { handleJobMessage, handlers } from "../src/jobs";
 import { processAsset, rotateAsset, type ProcessorLike } from "../src/process";
 import { FP_MODEL_VER } from "@nana/shared";
@@ -85,7 +84,6 @@ describe("process job", () => {
 	});
 	beforeEach(async () => {
 		handlers.process = (job, e) => processAsset(job, e, fakeProcessor);
-		await guardStub(env).reset();
 		// 清掉上一个测试的条目：转码假结果固定 sha256（"a"×64），残留的行会撞上 asset_files.sha256 的 UNIQUE 约束
 		await env.DB.batch([
 			env.DB.prepare("DELETE FROM jobs"),
@@ -263,7 +261,6 @@ describe("fingerprints", () => {
 	beforeEach(async () => {
 		handlers.process = (job, e) => processAsset(job, e, fakeProcessor);
 		handlers.rotate = (job, e) => rotateAsset(job, e, fakeProcessor);
-		await guardStub(env).reset();
 		fake.skipFingerprint.length = 0;
 	});
 	const fpRow = (id: string) => env.DB.prepare("SELECT phash, model FROM asset_fp WHERE asset_id = ?").bind(id).first();

@@ -8,7 +8,7 @@ import { ORGANIZE_ITEMS, OrganizeLink } from "./OrganizePages";
 /**
  * 资料库首页（移动端底部“资料库”标签的落点；桌面端这些入口在侧边栏里）。
  * 只放别处没有的入口（收藏、归档、回收站）：相册、文件夹有自己的标签，人物在探索页里，不在这里重复。
- * 整理（重复照片、相似照片、原图压缩）在移动端没有自己的标签，三个入口直接平铺在这里（桌面端在侧边栏的“整理”页）。
+ * 整理在移动端没有自己的标签，各入口直接平铺在这里（桌面端在侧边栏的“整理”页）。
  */
 export function LibraryHome() {
 	useDocumentTitle(t.nav.library);

@@ -9,7 +9,6 @@ import { pageTransition } from "./ui/motion";
 import { PullToRefresh } from "./ui/PullToRefresh";
 import { hideSplash } from "./ui/splash";
 import { ConnectionBanner } from "./routes/ConnectionBanner";
-import { GuardBanner } from "./routes/GuardBanner";
 import { exploreSearch, SearchBox } from "./routes/SearchBox";
 import { validateSmartSetSearch } from "./routes/smartSetSearch";
 import { TimelinePage, validateTimelineSearch } from "./routes/TimelinePage";
@@ -74,11 +73,9 @@ const DuplicatesPage = lazy(() => import("./routes/DuplicatesPage").then((m) => 
 const LivePhotoPage = lazy(() => import("./routes/LivePhotoPage").then((m) => ({ default: m.LivePhotoPage })));
 const SmartSetPage = lazy(() => import("./routes/SmartSetPages").then((m) => ({ default: m.SmartSetPage })));
 const SmartSetsPage = lazy(() => import("./routes/SmartSetPages").then((m) => ({ default: m.SmartSetsPage })));
-const GuardPage = lazy(() => import("./routes/settings/GuardPage").then((m) => ({ default: m.GuardPage })));
 const ProcessingPage = lazy(() => import("./routes/settings/ProcessingPage").then((m) => ({ default: m.ProcessingPage })));
 const SettingsLayout = lazy(() => import("./routes/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })));
 const SettingsOverview = lazy(() => import("./routes/settings/SettingsOverview").then((m) => ({ default: m.SettingsOverview })));
-const StacksPage = lazy(() => import("./routes/settings/StacksPage").then((m) => ({ default: m.StacksPage })));
 
 const under = (pathname: string, p: string) => pathname === p || pathname.startsWith(`${p}/`);
 
@@ -170,7 +167,6 @@ function Layout() {
 			{kaleidoscope && <Kaleidoscope source={kaleidoscope} onClose={() => setKaleidoscope(null)} />}
 			<PrivacyCurtain />
 			<ConnectionBanner />
-			<GuardBanner />
 			<UploadWatcher />
 			<UploadPanel />
 			<UploadDoneToast />
@@ -382,8 +378,6 @@ const settingsRoute = createRoute({ getParentRoute: () => rootRoute, path: "/set
 const settingsTree = settingsRoute.addChildren([
 	createRoute({ getParentRoute: () => settingsRoute, path: "/", component: SettingsOverview }),
 	createRoute({ getParentRoute: () => settingsRoute, path: "/processing", component: ProcessingPage }),
-	createRoute({ getParentRoute: () => settingsRoute, path: "/guard", component: GuardPage }),
-	createRoute({ getParentRoute: () => settingsRoute, path: "/stacks", component: StacksPage }),
 ]);
 const routeTree = rootRoute.addChildren([
 	createRoute({

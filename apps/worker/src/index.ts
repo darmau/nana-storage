@@ -1,7 +1,7 @@
 import { gallery } from "./gallery";
 import { Hono } from "hono";
 import { z } from "zod";
-import { JOB_STALE_MS, MAX_MONTHLY_BUDGET_USD, MIN_MONTHLY_BUDGET_USD, PROCESSOR_POOL_SIZE, type JobMessage, type PurgeMessage } from "@nana/shared";
+import { JOB_STALE_MS, type JobMessage, type PurgeMessage } from "@nana/shared";
 import { authenticate } from "./auth";
 import { compose } from "./compose";
 import { compress } from "./compress";
@@ -13,7 +13,7 @@ import { faceRebuilds } from "./face-rebuild";
 import { guardStub } from "./guard";
 import { cancelJobs, handleJobMessage, requeueAfterDevice, requeuePending, retryFailed, RETRY_FAILED_MAX } from "./jobs";
 import "./process"; // 注册 process / rotate / compress 任务
-import { assetJobs, failedJobs, jobsOverview } from "./progress";
+import { failedJobs, jobsOverview } from "./progress";
 import { purgeTrash } from "./purge";
 import { drainTrashPurge, PURGE_QUEUE } from "./trash-purge";
 import { extensionPreflight, forbidden, isSafeMutation, withExtensionCors, withSecurityHeaders } from "./security";
@@ -24,7 +24,6 @@ import { people, recognizePendingFaces } from "./people";
 import { quality } from "./quality";
 import { refreshStaleSmartSets, similar } from "./similar";
 import { stats } from "./stats";
-import { stacks } from "./stacks";
 import { timeline } from "./timeline";
 import { cleanupStaleUploads, uploads } from "./uploads";
 import { instagram } from "./instagram";
@@ -78,7 +77,6 @@ api.route("/imports/instagram", instagram);
 api.route("/imports/image", imageImport);
 api.route("/a", files);
 api.route("/timeline", timeline);
-api.route("/stacks", stacks);
 api.route("/downloads", downloads);
 api.route("/map", map);
 api.route("/stats", stats);
@@ -123,56 +121,21 @@ api.get("/assets/:id", async (c) => {
 	});
 });
 
-// ---- 成本防护
-api.get("/guard", async (c) => c.json(await guardStub(c.env).status()));
-
-api.post("/guard/resume", async (c) => {
-	const guard = guardStub(c.env);
-	// 已经到了月度上限时恢复也没用：下一个任务会马上再次熔断。先调高上限。
-	if (await guard.overBudget()) return c.json({ error: "over budget" }, 409);
-	await guard.reset();
-	const requeued = await requeuePending(c.env);
-	return c.json({ requeued });
-});
-
-const BudgetBody = z.object({ usd: z.number().min(MIN_MONTHLY_BUDGET_USD).max(MAX_MONTHLY_BUDGET_USD) });
-api.put("/guard/budget", async (c) => {
-	const { usd } = BudgetBody.parse(await c.req.json());
-	await guardStub(c.env).setBudget(usd);
-	return c.json(await guardStub(c.env).status());
-});
-
-const ProcessorsBody = z.object({
-	processors: z.number().int().min(1).max(PROCESSOR_POOL_SIZE),
-	durationHours: z.number().positive().max(24 * 7),
-});
-api.post("/guard/limits", async (c) => {
-	const { processors, durationHours } = ProcessorsBody.parse(await c.req.json());
-	await guardStub(c.env).setProcessorsOverride(processors, durationHours * 3600_000);
-	return c.json(await guardStub(c.env).status());
-});
-/** 提前结束临时容器数（只会让容器数变少）。 */
-api.delete("/guard/limits", async (c) => {
-	await guardStub(c.env).clearProcessorsOverride();
-	return c.json(await guardStub(c.env).status());
-});
+api.get("/usage", async (c) => c.json(await guardStub(c.env).status()));
 
 // ---- 任务
 api.get("/jobs/failed", async (c) => c.json(await failedJobs(c.env)));
 api.get("/jobs/active", async (c) => c.json(await jobsOverview(c.env)));
-api.get("/jobs/asset/:id", async (c) => c.json(await assetJobs(c.env, z.string().max(64).parse(c.req.param("id")))));
 /** 手动补发：卡住的（running 超过 JOB_STALE_MS）优先，然后是消息丢了的 pending 任务，每次最多 RESUME_BATCH 个，连点会轮到下一批。只由用户点击触发。 */
 api.post("/jobs/requeue", async (c) => {
-	if (await guardStub(c.env).isTripped()) return c.json({ error: "guard tripped" }, 409);
 	return c.json({ requeued: await requeuePending(c.env) });
 });
 const RetryBody = z.object({ ids: z.array(z.string().max(64)).min(1).max(RETRY_FAILED_MAX) });
 api.post("/jobs/retry", async (c) => {
 	const { ids } = RetryBody.parse(await c.req.json());
-	if (await guardStub(c.env).isTripped()) return c.json({ error: "guard tripped" }, 409);
 	return c.json({ retried: await retryFailed(c.env, ids) });
 });
-/** 手动停止排队中的任务（记成 failed，可以再重试）。熔断时也允许：先停掉反复处理的条目，再恢复。 */
+/** 手动停止排队中的任务（记成 failed，可以再重试）。 */
 api.post("/jobs/cancel", async (c) => {
 	const { ids } = RetryBody.parse(await c.req.json());
 	return c.json({ cancelled: await cancelJobs(c.env, ids) });
@@ -255,6 +218,7 @@ export default {
 			const outcome = await handleJobMessage(msg.body, env, { startedAt });
 			if (outcome === "retry") msg.retry({ delaySeconds: 300 });
 			// 等不到容器槽位：过一会儿再来，不算任务的尝试次数（但算队列的 max_retries）。
+			else if (outcome === "building") msg.retry({ delaySeconds: 10 });
 			else if (outcome === "busy") msg.retry({ delaySeconds: 60 });
 			// 任务正在运行：过 JOB_STALE_MS 再看，卡住了就重新认领（上一个消费者可能被中途杀掉了）
 			else if (outcome === "recheck") msg.retry({ delaySeconds: JOB_STALE_MS / 1000 + 60 });
@@ -264,7 +228,7 @@ export default {
 
 	async scheduled(controller, env, ctx): Promise<void> {
 		// 每小时：自动更新标记有变化的主题（每次最多 SMART_SET_CRON_BATCH 个）、识别推迟的人脸（每次最多 FACE_CRON_BATCH 张）、
-		// 设备端消失后补发它接管期间被 ack 掉的任务（每次最多 RESUME_BATCH 个），熔断时都跳过
+		// 设备端消失后补发它接管期间被 ack 掉的任务（每次最多 RESUME_BATCH 个）
 		if (controller.cron === "7 * * * *")
 			ctx.waitUntil(settleAll("hourly", [refreshStaleSmartSets(env), recognizePendingFaces(env), requeueAfterDevice(env)]));
 		else if (controller.cron === "17 3 * * *") {

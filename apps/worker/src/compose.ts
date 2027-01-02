@@ -11,7 +11,6 @@ import {
 	croppedSize,
 	type ComposeDirection,
 } from "@nana/shared";
-import { guardStub } from "./guard";
 import { enqueueJob, jobInsert, type RunningJob } from "./jobs";
 import { originalPrefix } from "./keys";
 import { LOCK_LOCATION, LOCK_TIME } from "./library";
@@ -29,8 +28,8 @@ import { ulid } from "./ulid";
  *     放在同一个 batch 里，然后入队（入队失败只记日志，任务留在 D1，“重新排队”可以补发）。
  *     拍摄时间、位置、描述、所在文件夹、归档沿用（第一张）原照片的，时间和位置记成手动编辑过（meta_locked），
  *     处理时不会被新文件的 EXIF 覆盖；收藏是任意一张收藏过就收藏。
- *  2. compose 任务（composeAsset）：容器读原照片的原件生成新 JPEG，写到一个新 key，校验原件的 sha256 后记成新条目的原件；
- *     接着在同一个任务里跑和上传的照片一样的 process（processAsset：缩略图、预览、指纹、人脸）。
+ *  2. compose 任务（composeAsset）：同组首个任务读取原件，容器一次解码生成整组 JPEG，逐个写入新 key，校验后一起记进 asset_files；
+ *     接着每个任务独立跑和上传的照片一样的 process（processAsset：缩略图、预览、指纹、人脸）。
  *     上一次尝试已经写好原件、只是后面失败了的，重试时直接从 process 开始。
  *  3. 同一次操作的新条目全部处理好（ready）时，最后完成的那个任务把原照片移进回收站、把新条目加进原照片所在的相册（finishGroup，只做一次）。
  *     有一张失败时原照片不动，在“后台处理”里重试。
@@ -39,9 +38,9 @@ import { ulid } from "./ulid";
  *
  * 设备端不做这种任务（设备接管时消费者照常用容器处理，见 jobs.ts），设备也不会认领它（device.ts）。
  *
- * 成本：每个新条目 1 个任务：1 次 compose（几秒到几十秒，硬超时 COMPOSE_TIMEOUT_MS）+ 1 次 derive，
+ * 成本：每组共享 1 次 compose（硬超时 COMPOSE_TIMEOUT_MS），每个新条目各跑 1 次 derive，
  * 只由用户点击触发，每次最多 COMPOSE_STITCH_MAX 张拼成 1 张、或者 1 张切成最多 COMPOSE_SPLIT_MAX 张；
- * 照常经过 UsageGuard（月度费用上限、同一条目的循环熔断）和 MAX_JOB_ATTEMPTS。
+ * 受 MAX_JOB_ATTEMPTS 限制。
  */
 
 type Bindings = { Bindings: Env };
@@ -120,7 +119,7 @@ export async function composeAsset(
 	const spec = JSON.parse(row.spec) as ComposeSpec;
 
 	let seconds = 0;
-	if (!row.has_original) seconds += await buildOriginal(job, env, spec, getProcessor);
+	if (!row.has_original) seconds += await buildOriginals(job, env, row.group_id, spec, getProcessor);
 	try {
 		seconds += (await processAsset(job, env, getProcessor)).containerSeconds;
 	} catch (e) {
@@ -132,46 +131,69 @@ export async function composeAsset(
 }
 
 /** 用容器生成新条目的原件，记进 asset_files。返回容器秒数。 */
-async function buildOriginal(job: RunningJob, env: Env, spec: ComposeSpec, getProcessor: GetProcessor): Promise<number> {
+async function buildOriginals(job: RunningJob, env: Env, groupId: string, spec: ComposeSpec, getProcessor: GetProcessor): Promise<number> {
 	const sources = await loadSources(env, spec.sources);
 	if (sources.length !== spec.sources.length || sources.some((s) => !s.r2_key)) throw new ComposeError("source photo is gone", 0, true);
 	// 期间打了码：原件没有打码，生成的新照片会把它露出来
 	if (sources.some((s) => s.mask)) throw new ComposeError("source photo has a mask", 0, true);
 
 	const inputs: ComposeInput[] = sources.map((s) => ({ key: s.r2_key!, kind: s.file_role === "raw" ? "raw" : "image", rotation: s.rotation, crop: cropOf(s) }));
-	const op: ComposeOp =
-		spec.mode === "stitch" ? { mode: "stitch", direction: spec.direction } : { mode: "split", direction: spec.direction, from: spec.from, to: spec.to };
-	const outputKey = composedKey(job);
-	const r = await getProcessor(env, job.slot).compose(inputs, op, outputKey);
+	// 任一切片都能先拿到消息。只补齐同组尚未生成且未取消的原件，包括旧版本留下的部分结果。
+	const targets = spec.mode === "stitch" ? [{ assetId: job.asset_id, spec }] :
+		(await env.DB.prepare(
+			`SELECT s.asset_id, s.spec FROM compose_specs s JOIN assets a ON a.id = s.asset_id
+			 JOIN jobs j ON j.asset_id = s.asset_id AND j.kind = 'compose'
+			 WHERE s.group_id = ? AND a.deleted_at IS NULL AND j.status IN ('pending', 'running')
+			   AND NOT EXISTS (SELECT 1 FROM asset_files f WHERE f.asset_id = s.asset_id AND f.role = 'original')`,
+		).bind(groupId).all<{ asset_id: string; spec: string }>()).results
+			.map((r) => ({ assetId: r.asset_id, spec: JSON.parse(r.spec) as Extract<ComposeSpec, { mode: "split" }> }))
+			.sort((a, b) => a.spec.index - b.spec.index);
+	const ownIndex = targets.findIndex((t) => t.assetId === job.asset_id);
+	if (ownIndex < 0) return 0;
+	const op: ComposeOp = spec.mode === "stitch" ? { mode: "stitch", direction: spec.direction } : {
+		mode: "split", direction: spec.direction,
+		pieces: targets.map((t) => {
+			if (t.spec.mode !== "split") throw new Error("invalid split group");
+			return { from: t.spec.from, to: t.spec.to };
+		}),
+	};
+	const keys = targets.map((t) => composedKey({ ...job, asset_id: t.assetId }));
+	const r = await getProcessor(env, job.slot).compose(inputs, op, keys);
 	const seconds = r.containerSeconds;
-	// 新 key 只有这次尝试会写；没记进去就删掉（不存在也不报错）
 	const fail = async (message: string, permanent = false): Promise<never> => {
-		await env.PHOTOS.delete(outputKey).catch(() => {});
+		await env.PHOTOS.delete(keys).catch(() => {});
 		throw new ComposeError(message, seconds, permanent);
 	};
 	if (!r.ok || !r.value) return fail(`compose: ${r.error}`);
 	const c = r.value;
-	if (c.inputs.length !== sources.length || c.inputs.some((x, i) => x.sha256 !== sources[i]!.sha256 || x.size !== sources[i]!.size)) {
+	if (c.outputs.length !== targets.length || c.inputs.length !== sources.length ||
+		c.inputs.some((x, i) => x.sha256 !== sources[i]!.sha256 || x.size !== sources[i]!.size)) {
 		return fail("integrity check failed (sha256/size mismatch)", true);
 	}
 
-	const name = spec.mode === "stitch" ? `${stem(sources[0]!.original_name)}_stitched.jpg` : `${stem(sources[0]!.original_name)}_${spec.index + 1}.jpg`;
-	let inserted: { id: string } | null;
-	try {
-		inserted = await env.DB.prepare(
+	// 原子发布全部结果。重复内容或中途取消的切片不影响其他切片，丢弃未采用的 R2 对象。
+	const base = stem(sources[0]!.original_name);
+	const now = Date.now();
+	const inserts = targets.map(({ assetId, spec }, i) => {
+		const name = spec.mode === "stitch" ? `${base}_stitched.jpg` : `${base}_${spec.index + 1}.jpg`;
+		const out = c.outputs[i]!;
+		return env.DB.prepare(
 			`INSERT INTO asset_files (id, asset_id, role, r2_key, mime, size, sha256, crc32, original_name, created_at)
-			 SELECT ?, ?, 'original', ?, 'image/jpeg', ?, ?, ?, ?, ?
-			 WHERE NOT EXISTS (SELECT 1 FROM asset_files WHERE asset_id = ? AND role = 'original') RETURNING id`,
-		)
-			.bind(ulid(), job.asset_id, outputKey, c.out.size, c.out.sha256, c.out.crc32, name, Date.now(), job.asset_id)
-			.first<{ id: string }>();
-	} catch (e) {
-		// 生成的字节恰好和另一张原图完全一样（去重的唯一索引）
-		return fail(`compose: ${String(e).slice(0, 300)}`, true);
+			 SELECT ?1, ?2, 'original', ?3, 'image/jpeg', ?4, ?5, ?6, ?7, ?8
+			 WHERE EXISTS (SELECT 1 FROM jobs j JOIN assets a ON a.id = j.asset_id
+			               WHERE j.asset_id = ?2 AND j.kind = 'compose' AND j.status IN ('pending', 'running') AND a.deleted_at IS NULL)
+			   AND NOT EXISTS (SELECT 1 FROM asset_files WHERE asset_id = ?2 AND role = 'original')
+			 ON CONFLICT DO NOTHING RETURNING id`,
+		).bind(ulid(), assetId, keys[i], out.size, out.sha256, out.crc32, name, now);
+	});
+	const inserted = await env.DB.batch(inserts).catch((e) => fail(`compose: ${String(e).slice(0, 300)}`));
+	const unused = keys.filter((_, i) => !inserted[i]!.results.length);
+	if (unused.length) await env.PHOTOS.delete(unused).catch(() => {});
+	if (!inserted[ownIndex]!.results.length) {
+		const existing = await env.DB.prepare("SELECT 1 FROM asset_files WHERE asset_id = ? AND role = 'original'").bind(job.asset_id).first();
+		if (!existing) throw new ComposeError("compose: duplicate original or cancelled", seconds, true);
 	}
-	// 另一次尝试已经先写好了原件（并发的重复消息）：用它的
-	if (!inserted) await env.PHOTOS.delete(outputKey).catch(() => {});
-	console.log(JSON.stringify({ event: "compose_built", assetId: job.asset_id, mode: spec.mode, width: c.out.width, height: c.out.height }));
+	console.log(JSON.stringify({ event: "compose_built", groupId, mode: spec.mode, count: keys.length - unused.length }));
 	return seconds;
 }
 
@@ -221,7 +243,7 @@ function check(s: SourceRow): Fail | { width: number; height: number } {
 
 /**
  * 新建条目、生成方法和任务（同一个 batch），然后入队。first 是沿用元数据的那张原照片。
- * 返回新条目的 id。熔断时只写 D1 不入队，恢复时补发（enqueueJob）。
+ * 返回新条目的 id。
  */
 async function createComposed(env: Env, first: string, sources: string[], specs: ComposeSpec[]): Promise<string[]> {
 	const now = Date.now();
@@ -259,7 +281,7 @@ async function createComposed(env: Env, first: string, sources: string[], specs:
 
 /**
  * 拼接：ids 按顺序拼成一张（vertical 从上到下，horizontal 从左到右），每张按比例缩到最窄 / 最矮那张的宽 / 高。
- * 结果太大（COMPOSE_MAX_PIXELS / COMPOSE_MAX_EDGE）、原件加起来太大时拒绝。熔断时拒绝。
+ * 结果太大（COMPOSE_MAX_PIXELS / COMPOSE_MAX_EDGE）、原件加起来太大时拒绝。
  */
 compose.post("/stitch", async (c) => {
 	const env = c.env;
@@ -286,7 +308,6 @@ compose.post("/stitch", async (c) => {
 	const length = dims.reduce((n, d) => n + Math.max(1, Math.round(vertical ? (d.height * edge) / d.width : (d.width * edge) / d.height)), 0);
 	const bytes = sources.reduce((n, s) => n + (s.size ?? 0), 0);
 	if (length > COMPOSE_MAX_EDGE || edge * length > COMPOSE_MAX_PIXELS || bytes > COMPOSE_MAX_INPUT_BYTES) return c.json({ error: "too large" }, 400);
-	if (await guardStub(env).isTripped()) return c.json({ error: "guard tripped" }, 503);
 
 	const [assetId] = await createComposed(env, ids[0]!, ids, [{ mode: "stitch", direction, sources: ids }]);
 	return c.json({ assetIds: [assetId] }, 201);
@@ -294,7 +315,7 @@ compose.post("/stitch", async (c) => {
 
 /**
  * 切割：一张照片按切线切成几张（vertical 横着切、从上到下，horizontal 竖着切、从左到右）。
- * cuts 是切线的位置（0–1 的比例，相对于旋转、裁切之后的照片），从小到大，每块至少 COMPOSE_MIN_PIECE_PX 像素。熔断时拒绝。
+ * cuts 是切线的位置（0–1 的比例，相对于旋转、裁切之后的照片），从小到大，每块至少 COMPOSE_MIN_PIECE_PX 像素。
  */
 compose.post("/split", async (c) => {
 	const env = c.env;
@@ -319,7 +340,6 @@ compose.post("/split", async (c) => {
 	const px = bounds.map((b) => Math.round(b * length));
 	if (px.some((p, i) => i > 0 && p - px[i - 1]! < COMPOSE_MIN_PIECE_PX)) return c.json({ error: "piece too small" }, 400);
 	if ((source.size ?? 0) > COMPOSE_MAX_INPUT_BYTES || r.width * r.height > COMPOSE_MAX_PIXELS) return c.json({ error: "too large" }, 400);
-	if (await guardStub(env).isTripped()) return c.json({ error: "guard tripped" }, 503);
 
 	const specs: ComposeSpec[] = cuts.concat(1).map((to, i) => ({ mode: "split", direction, sources: [id], from: bounds[i]!, to, index: i }));
 	const assetIds = await createComposed(env, id, [id], specs);

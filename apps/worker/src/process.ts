@@ -17,7 +17,6 @@ import { type DeriveOutput, processorStub } from "./processor";
 import { saveFaces } from "./people";
 import { deleteSearchRows, replaceSearchRow } from "./search";
 import { saveFingerprint } from "./similar";
-import { maybeStack } from "./stacks";
 import { ulid } from "./ulid";
 
 /**
@@ -25,7 +24,7 @@ import { ulid } from "./ulid";
  *
  * 成本相关：
  *  - 每个任务最多调用容器：1 次 derive + 每个附件 1 次 meta + 非 HEVC 普通视频 1 次 transcode。
- *    指纹（相同 / 相似照片）和人脸（人物）在 derive 里一起算出来，不额外调用容器。
+ *    指纹（重复照片与主题）和人脸（人物）在 derive 里一起算出来，不额外调用容器。
  *  - 只存 HEVC：非 HEVC 视频转成 HEVC 后替换原件、删掉旧原件；已经是 HEVC 的不转。
  *    转码失败会让任务重试（原件始终不丢）；超过上限或时间不够的不转、保留原件。Live Photo 的动态部分不转。
  *  - 本任务不创建任何新任务。
@@ -219,9 +218,7 @@ export async function processAsset(
 	]);
 
 	if (!parsed.burstUuid && asset.kind === "photo") await groupBurst(env, asset.id);
-	const fpOk = await saveFingerprint(env, asset.id, d.fp);
-	// 指纹写成功后顺带做相似照片分组（只读当天的候选，失败不影响任务）
-	if (fpOk) await maybeStack(env, asset.id);
+	await saveFingerprint(env, asset.id, d.fp);
 	if (asset.kind !== "video") await saveFaces(env, asset.id, d.faces, rev);
 
 	const cid = parsed.contentIdentifier ?? videoParsed?.contentIdentifier ?? null;
@@ -519,8 +516,7 @@ export async function livephotoAsset(
 	try {
 		// 指纹、人脸先写：写失败会重试（重试时 kind 还是 video，整个流程重跑一遍，saveFingerprint / saveFaces 都是幂等的）。
 		// 放在 batch 前面，避免“batch 提交了、后面的指纹 / 人脸写失败，重试时看到 kind 已经是 live 直接跳过”留下没算的指纹 / 人脸。
-		const fpOk = await saveFingerprint(env, asset.id, d.fp);
-		if (fpOk) await maybeStack(env, asset.id);
+		await saveFingerprint(env, asset.id, d.fp);
 		await saveFaces(env, asset.id, d.faces, rev);
 
 		await env.DB.batch([

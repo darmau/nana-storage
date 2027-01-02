@@ -3,7 +3,7 @@ title: 介绍
 description: 那时是什么、适合谁、需要准备什么。
 ---
 
-那时（Nana）是一个部署在**你自己 Cloudflare 账号**上的私人相册，用起来像 Google Photos：时间线、查看器、文件夹和相册、地图、人物、相似照片、重复照片，都在浏览器里。
+那时（Nana）是一个部署在**你自己 Cloudflare 账号**上的私人相册，用起来像 Google Photos：时间线、查看器、文件夹和相册、地图、人物、重复照片，都在浏览器里。
 
 ![时间线](../../../assets/screenshots/timeline-light-zh.webp)
 
@@ -18,7 +18,6 @@ description: 那时是什么、适合谁、需要准备什么。
 - **数据在你的账号里**：原件、缩略图、元数据、人脸向量都存在你自己的 R2、D1 和 Vectorize 里。
 - **不用服务器**：整个应用是一个 Cloudflare Worker，照片处理交给按秒计费、用完就停的容器。
 - **只有你能看**：所有页面和文件都在 Cloudflare Access 后面，Worker 收到每个请求还会再校验一次身份。详见[安全模型](../security/model/)。
-- **账单有硬上限**：结构上没有会无限循环的东西，本月容器费用到了上限就熔断。详见[费用](../costs/)。
 
 ## 需要准备什么
 

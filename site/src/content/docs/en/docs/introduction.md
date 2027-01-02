@@ -3,7 +3,7 @@ title: Introduction
 description: What Nana is, who it's for, and what you need.
 ---
 
-Nana (那时, "back then") is a private photo library that runs in **your own Cloudflare account**. It works like Google Photos: timeline, viewer, folders and albums, map, people, similar photos and duplicates, all in the browser.
+Nana (那时, "back then") is a private photo library that runs in **your own Cloudflare account**. It works like Google Photos: timeline, viewer, folders and albums, map, people and duplicates, all in the browser.
 
 ![Timeline](../../../../assets/screenshots/timeline-light-en.webp)
 
@@ -18,7 +18,6 @@ Nana (那时, "back then") is a private photo library that runs in **your own Cl
 - **Your data, your account**: originals, thumbnails, metadata and face vectors live in your own R2, D1 and Vectorize.
 - **No server**: the app is one Cloudflare Worker; processing runs in containers billed by the second that stop when idle.
 - **Only you can see it**: every page and file sits behind Cloudflare Access, and the Worker checks your identity again on every request. See [Security model](../security/model/).
-- **A hard cap on the bill**: nothing in the design can loop forever, and a circuit breaker trips when this month's container spend reaches your cap. See [Costs](../costs/).
 
 ## What you need
 

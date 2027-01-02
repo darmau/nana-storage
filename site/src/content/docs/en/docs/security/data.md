@@ -14,7 +14,7 @@ Everything is in your own Cloudflare account:
 | Vectorize `nana-embed` | One CLIP vector per photo, keyed by photo ID only — no metadata |
 | Vectorize `nana-faces` | One vector per face, keyed by face ID only |
 | KV `nana-kv` | Temporary download manifests, a little configuration |
-| Durable Object `UsageGuard` | Daily usage accounting, the monthly cap, breaker state |
+| Durable Object `UsageGuard` | Container time, job counts, processing mode and leases |
 
 D1 is the single source of truth. Vectorize is only an index: query results are always filtered through D1, and it can be rebuilt from D1 if lost.
 

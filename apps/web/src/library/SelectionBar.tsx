@@ -11,7 +11,6 @@ import { type MenuItem, openMenuAt } from "../ui/ContextMenu";
 import {
 	IconAlbum,
 	IconArchive,
-	IconBurst,
 	IconCheck,
 	IconClose,
 	IconCompress,
@@ -35,7 +34,6 @@ import {
 	batch,
 	compressOriginals,
 	createSmartSet,
-	dismissStack,
 	downloadZip,
 	invalidateLibrary,
 	removeFromAlbum,
@@ -285,14 +283,13 @@ export function useAssetMenu() {
 	const { selected, toggle } = useSelection();
 	const { context, run, pick, download } = useAssetActions();
 
-	/** group：连拍 / 相似照片封面代表的整组，没有选中别的照片时，操作作用于整组。stackId：相似照片组（多了“不折叠这组”）。
+	/** group：连拍封面代表的整组，没有选中别的照片时，操作作用于整组。
 	 * kind / duration：这个条目本身的类型和时长（转 Live Photo 只在单个视频、30 秒以内时提供）。 */
 	return (
 		id: string,
 		favorite: boolean,
 		onOpen: (id: string) => void,
 		group?: string[],
-		stackId?: string,
 		kind?: 0 | 1 | 2,
 		duration?: number | null,
 	): MenuItem[] => {
@@ -306,7 +303,7 @@ export function useAssetMenu() {
 					{ label: t.library.open, icon: <IconPhotos size={18} />, onSelect: () => onOpen(id) },
 					{ label: selected.has(id) ? t.library.deselect : t.library.select, icon: <IconCheck size={18} />, onSelect: () => toggle(id, undefined, group) },
 				];
-		if (group && !multi) head.splice(0, 0, { heading: stackId ? t.stacks.group(group.length) : t.actions.burst(group.length) });
+		if (group && !multi) head.splice(0, 0, { heading: t.actions.burst(group.length) });
 
 		if (context.kind === "library" && context.portrait) {
 			for (const d of decisions(context.view))
@@ -411,12 +408,6 @@ export function useAssetMenu() {
 			composeItem(ids, pick, true),
 			{ label: multi ? t.actions.download : t.actions.downloadOriginal, icon: <IconDownload size={18} />, onSelect: () => download(ids) },
 		];
-		if (stackId && !multi)
-			items.push({
-				label: t.stacks.dismiss,
-				icon: <IconBurst size={18} />,
-				onSelect: () => void run(() => dismissStack(qc, stackId), t.stacks.dismissed, true),
-			});
 		if (context.kind === "album") {
 			const { albumId } = context;
 			if (!multi && !group)

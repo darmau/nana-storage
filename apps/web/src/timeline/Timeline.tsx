@@ -4,10 +4,9 @@ import { useEffect, useMemo, useRef } from "react";
 import { errorText } from "../api";
 import { useScrubbing } from "../library/scrub";
 import { type Anchor, sliceBetween, useSelection } from "../library/selection";
-import { effectiveMonthItems } from "./effective";
 import { estimateMonthHeight, layoutConfig } from "./layout";
 import { MonthSection } from "./MonthSection";
-import { bucketsQuery } from "./queries";
+import { bucketsQuery, monthQuery } from "./queries";
 import { Scrubber } from "./Scrubber";
 import { type Bucket, idsOf } from "./types";
 import { useWidth } from "./useWidth";
@@ -17,7 +16,7 @@ import { TimelineSkeleton } from "../ui/Skeleton";
 
 /**
  * Shift 范围选择可能跨月：从起点所在的月份一路取到终点所在的月份。
- * 每个月的“选择单位”是有效列表（原地展开的组换成成员，逐张可选；折叠的封面代表整组）。
+ * 按月份读取选择范围，连拍封面代表整组。
  * 中间没加载过的月份会去请求，但凑够 limit 个就停，所以请求数有上限。
  */
 async function timelineRange(qc: QueryClient, months: Bucket[], from: Anchor, to: Anchor, limit: number) {
@@ -25,7 +24,7 @@ async function timelineRange(qc: QueryClient, months: Bucket[], from: Anchor, to
 	const i = from.scope ? order.indexOf(from.scope) : -1;
 	const j = to.scope ? order.indexOf(to.scope) : -1;
 	if (i < 0 || j < 0) return null;
-	const units = async (k: number) => (await effectiveMonthItems(qc, order[k]!)).map((it) => ({ key: it[0], ids: idsOf(it) }));
+	const units = async (k: number) => (await qc.ensureQueryData(monthQuery(order[k]!))).map((it) => ({ key: it[0], ids: idsOf(it) }));
 	if (i === j) {
 		const u = await units(i);
 		const keys = sliceBetween(u.map((x) => x.key), from.id, to.id, limit);

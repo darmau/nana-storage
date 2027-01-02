@@ -55,7 +55,7 @@ Original file names are in `asset_files.original_name`, matching the `r2_key` in
 
 ## Moving to another Cloudflare account
 
-The simplest, most reliable way: [deploy](../../deploy/prepare/) fully on the new account, then download your photos folder by folder and upload them to the new library (or upload whole directories from the device UI). Dates and locations are read from the originals again, and people and similar photos are recognized again. What you lose: albums, favorites, manually edited metadata, edits and people's names.
+The simplest, most reliable way: [deploy](../../deploy/prepare/) fully on the new account, then download your photos folder by folder and upload them to the new library (or upload whole directories from the device UI). Dates and locations are read from the originals again, and people are recognized again. What you lose: albums, favorites, manually edited metadata, edits and people's names.
 
 A full migration (with albums, people and edits) means moving the R2 bucket and D1 data together and working with the database directly; there's no ready-made tool yet. If you need it, describe your case in an [issue](https://github.com/darmau/nana-storage/issues).
 

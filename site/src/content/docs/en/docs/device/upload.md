@@ -24,4 +24,3 @@ This is the recommended way to do big imports:
 
 - The page reads the files and hands them to the local program, so **keep it open while sending**. If you close it, pick the remaining files again (ones already uploaded are skipped as duplicates) or cancel the rest.
 - Staged files take at most 4 GB of disk; when that's full, sending waits until some are processed. They're deleted once processed, cancelled or handed back to the cloud; anything still waiting after 2 hours expires (the job then downloads as usual).
-- If the breaker trips (503), it stops and waits for you to sort it out in the library and click Continue.

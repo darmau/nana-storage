@@ -57,7 +57,7 @@ try {
 
 /** 界面看到的全部状态 */
 const state = {
-	/** 需要做什么：null 正常；login 需要登录；site 需要填站点地址；server 服务器上没有设备端接口；tripped 成本防护已触发 */
+	/** 需要做什么：null 正常；login 需要登录；site 需要填站点地址；server 服务器上没有设备端接口 */
 	/** lastError：{ code, ...参数 }，界面（public/i18n.js 的 errorText）翻译 */
 	need: null,
 	attached: false,
@@ -208,11 +208,6 @@ function handleError(e) {
 	}
 	if (e instanceof ApiError && e.status === 404) {
 		state.need = "server";
-		state.attached = false;
-		return false;
-	}
-	if (e instanceof ApiError && e.status === 409 && e.code === "guard tripped") {
-		state.need = "tripped";
 		state.attached = false;
 		return false;
 	}

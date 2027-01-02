@@ -1,6 +1,6 @@
 ---
-title: Similar photos, duplicates and topics
-description: Find duplicates, see similar photos, find photos by content.
+title: Duplicates and topics
+description: Find duplicates, find photos by content.
 sidebar:
   order: 8
 ---
@@ -9,17 +9,13 @@ Each photo gets two "fingerprints" during processing: a perceptual hash (does it
 
 ## Duplicates
 
-Explore › Duplicates groups copies of the same photo (re-exported, recompressed, resized).
+Organize › Duplicates groups copies of the same photo (re-exported, recompressed, resized).
 
 - Open a group to compare them stacked in one place: ← → or number keys to switch, click to zoom (the zoom position is kept as you switch), ↑ ↓ for the next group.
 - Keep the one you want and delete the rest (to the trash).
 - If they aren't duplicates, mark them "Not duplicates" and they won't come back.
 
 To avoid flagging shots from the same scene: photos in the same burst never count; when both have camera EXIF, their capture times must be nearly identical; when both have vectors, their content must be very similar. Videos and photos are never compared.
-
-## Similar photos
-
-At the bottom of the viewer's info panel: the 30 photos closest in content (excluding the same burst). Only queried when you open the panel.
 
 ## Topics
 
@@ -31,7 +27,3 @@ Explore › Topics lets you browse by **subject** — dogs, cars, sunsets.
 4. **Results**: positives plus suggestions scoring above the sensitivity (Strict / Normal / Loose), sorted by date. Select some to add to an album, or mark them as not belonging.
 
 **The classifier only suggests**; you decide what goes into an album. Once there are at least 10 positives and 10 negatives, cross-validated quality is shown (how many positives it recognizes, how many negatives it rejects), and samples that contradict the classifier are flagged — usually a mis-click.
-
-## In local development
-
-`wrangler dev` has no Vectorize: similar photos and "confirm more photos" report they're unavailable, and faces are recorded but not grouped. Everything works once deployed to Cloudflare.

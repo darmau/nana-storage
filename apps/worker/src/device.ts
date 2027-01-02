@@ -433,7 +433,7 @@ export const device = new Hono<AppEnv>()
 	.post("/attach", async (c) => {
 		const { name } = z.object({ name: Name }).parse(await c.req.json());
 		const lease = await guardStub(c.env).renewDevice(name);
-		if (!lease.ok) return c.json({ error: lease.reason === "cloud" ? "cloud only" : "guard tripped" }, 409);
+		if (!lease.ok) return c.json({ error: "cloud only" }, 409);
 		return c.json({ until: lease.until, pollMs: DEVICE_POLL_MS });
 	})
 	/** 交还云端：租约立即失效，租约期间被消费者 ack 掉的任务马上补发一批，其余由 Cron 继续补发。 */
@@ -447,7 +447,7 @@ export const device = new Hono<AppEnv>()
 		const { name, max } = z.object({ name: Name, max: z.number().int().min(0).max(DEVICE_CLAIM_MAX) }).parse(await c.req.json());
 		const guard = guardStub(env);
 		const lease = await guard.renewDevice(name);
-		if (!lease.ok) return c.json({ error: lease.reason === "cloud" ? "cloud only" : "guard tripped" }, 409);
+		if (!lease.ok) return c.json({ error: "cloud only" }, 409);
 		if (max === 0) return c.json({ until: lease.until, jobs: [] });
 
 		const now = Date.now();
@@ -462,12 +462,9 @@ export const device = new Hono<AppEnv>()
 			.all<JobRow>();
 
 		const jobs: DevicePlan[] = [];
-		let stopped = false;
 		for (const job of claimed.sort((a, b) => a.id.localeCompare(b.id))) {
-			const reservation = stopped ? { ok: false as const, reason: "tripped" } : await guard.reserveJob(job.asset_id, job.attempts > 1, "device");
-			if (!reservation.ok) {
+			if (!(await guard.reserveJob("device")).ok) {
 				// 退回 pending，并把这次尝试还回去：不是任务本身的问题（和消费者一样）。
-				stopped = true;
 				await env.DB.prepare(
 					"UPDATE jobs SET status = 'pending', attempts = attempts - 1, started_at = NULL, updated_at = ? WHERE id = ? AND started_at = ?",
 				)
@@ -533,7 +530,7 @@ export const device = new Hono<AppEnv>()
 		const fixed = new FixedLengthStream(length);
 		const [, written] = await Promise.all([
 			body.pipeTo(fixed.writable),
-			env.PHOTOS.put(output.key, fixed.readable, { httpMetadata: { contentType: output.mime } }),
+			env.PHOTOS.put(output.key, fixed.readable, { storageClass: "Standard", httpMetadata: { contentType: output.mime } }),
 		]);
 		return c.json({ size: written.size });
 	})
@@ -544,7 +541,7 @@ export const device = new Hono<AppEnv>()
 		const output = await outputFile(env, job, c.req.param("name"), c.req.query("key"));
 		if (!output) return c.json({ error: "output not in plan" }, 409);
 		const { size } = z.object({ size: z.number().int().positive().max(DEVICE_OUTPUT_MAX_BYTES) }).parse(await c.req.json());
-		const mpu = await env.PHOTOS.createMultipartUpload(output.key, { httpMetadata: { contentType: output.mime } });
+		const mpu = await env.PHOTOS.createMultipartUpload(output.key, { storageClass: "Standard", httpMetadata: { contentType: output.mime } });
 		return c.json({ uploadId: mpu.uploadId, partBytes: UPLOAD_PART_BYTES, parts: Math.ceil(size / UPLOAD_PART_BYTES) });
 	})
 	.put("/jobs/:id/out/:name/mpu/:uploadId/:n", async (c) => {

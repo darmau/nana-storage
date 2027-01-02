@@ -56,7 +56,7 @@ const WEBP_Q = 80;
 const WEBP_OPTS = `Q=${WEBP_Q},keep=icc,effort=2`;
 
 /**
- * 指纹（相同 / 相似照片）：
+ * 指纹（重复照片与主题）：
  *  - phash：32×32 灰度图做 DCT，取左上 8×8 与中位数比较，64 位，16 个十六进制字符。
  *  - embedding：CLIP ViT-B/32 图像向量，512 维，L2 归一化后按最大绝对值缩放成 int8（base64）。只用余弦相似度，缩放不影响结果。
  * 都按 EXIF 方向校正、但用户旋转之前的图像计算，旋转照片不会改变指纹。
@@ -1245,13 +1245,13 @@ const CAMERA_TAGS = ["Make", "Model", "LensMake", "LensModel"];
  * 拼接 / 切割，生成一张新的 JPEG（quality，sRGB，不带色彩配置）。
  * tiles：每个输入的 { kind: image | raw, rotation, crop }，和 inputs 一一对应。op：
  *   { mode: "stitch", direction }            按顺序拼接：vertical 上下（每张缩到最窄那张的宽度），horizontal 左右（缩到最矮那张的高度），不放大
- *   { mode: "split", direction, from, to }   只有一个输入，取其中一段：vertical 取 [from, to) 比例的行，horizontal 取列
+ *   { mode: "split", direction, pieces: [{ from, to }] }   只有一个输入，按段切割：vertical 取 [from, to) 比例的行，horizontal 取列
  * 都按照片现在看起来的样子（方向、用户旋转、裁切）处理。结果超过 maxPixels / maxEdge 就抛错。
  * 元数据只从第一张原图复制拍摄时间、位置（切割的还有相机），见 COMPOSE_TAGS。
  * 拼接不用 vips join / arrayjoin（逐张 join 每次都要写一遍整张图；arrayjoin 会把每格补成一样大）：
  * 宽度相同的图上下相接，原始像素就是首尾相接，所以每张存成 raw 接在一个文件后面，再整个读回来编码。
  * 左右拼接先把每张顺时针转 90°，上下接好之后再整个转回来。
- * 返回 { body: { inputs: [{ sha256, size, crc32 }], out: { sha256, size, crc32, width, height } }, outPath }。
+ * 返回 { body: { inputs: [{ sha256, size, crc32 }], outputs: [{ sha256, size, crc32, width, height }] }, paths }。
  */
 export async function composeTask(inputs, dir, { tiles, op, quality, maxPixels, maxEdge, onStep = () => {} }) {
 	if (!Number.isInteger(quality) || quality < 50 || quality > 100) throw new Error("bad quality");
@@ -1260,7 +1260,12 @@ export async function composeTask(inputs, dir, { tiles, op, quality, maxPixels, 
 	if (op.mode === "stitch") {
 		if (inputs.length < 2) throw new Error("stitch needs at least 2 images");
 	} else if (op.mode === "split") {
-		if (inputs.length !== 1 || !(op.from >= 0 && op.to <= 1 && op.from < op.to)) throw new Error("bad split");
+		if (inputs.length !== 1 || !Array.isArray(op.pieces) || !op.pieces.length || op.pieces.length > 10) throw new Error("bad split");
+		let end = 0;
+		for (const { from, to } of op.pieces) {
+			if (!(Number.isFinite(from) && Number.isFinite(to) && from >= end && from < to && to <= 1)) throw new Error("bad split");
+			end = to;
+		}
 	} else throw new Error("bad mode");
 	for (const t of tiles) if (![0, 90, 180, 270].includes(t.rotation)) throw new Error("bad rotation");
 	const vertical = op.direction === "vertical";
@@ -1273,17 +1278,41 @@ export async function composeTask(inputs, dir, { tiles, op, quality, maxPixels, 
 	for (let i = 0; i < inputs.length; i++) parts.push(await composeTile(inputs[i], dir, i, tiles[i]));
 
 	onStep("compose");
-	let image;
+	const outputs = [];
+	const paths = [];
+	const encode = async (image) => {
+		onStep("encode");
+		const outPath = join(dir, `composed-${outputs.length}.jpg`);
+		await run("vips", ["copy", image, `${outPath}[Q=${quality},optimize_coding,keep=none]`], { timeoutMs: 180_000 });
+		try {
+			await run("exiftool", ["-overwrite_original", "-n", "-TagsFromFile", inputs[0].path, ...[...COMPOSE_TAGS, ...(op.mode === "split" ? CAMERA_TAGS : [])].map((t) => `-${t}`), outPath], {
+				timeoutMs: 30_000,
+			});
+		} catch (e) {
+			// 只是少了拍摄信息（Worker 那边的拍摄时间、位置照样从原照片复制），不让任务失败
+			console.error("compose metadata failed:", String(e?.message ?? e).slice(0, 300));
+		}
+		const width = await header(outPath, "width");
+		const height = await header(outPath, "height");
+		outputs.push({ ...(await fileDigest(outPath)), width, height });
+		paths.push(outPath);
+	};
+
 	if (op.mode === "split") {
+		// 整组只解码一次，逐块编码后释放临时像素文件。
 		const [p] = parts;
 		const length = vertical ? p.height : p.width;
-		const start = Math.min(length - 1, Math.round(op.from * length));
-		const size = Math.max(1, Math.min(length, Math.round(op.to * length)) - start);
-		const [w, h] = vertical ? [p.width, size] : [size, p.height];
-		check(w, h);
-		image = join(dir, "piece.v");
-		const box = vertical ? ["0", String(start), String(w), String(h)] : [String(start), "0", String(w), String(h)];
-		await run("vips", ["crop", p.path, image, ...box], { timeoutMs: 120_000 });
+		for (const { from, to } of op.pieces) {
+			const start = Math.min(length - 1, Math.round(from * length));
+			const size = Math.max(1, Math.min(length, Math.round(to * length)) - start);
+			const [w, h] = vertical ? [p.width, size] : [size, p.height];
+			check(w, h);
+			const image = join(dir, "piece.v");
+			const box = vertical ? ["0", String(start), String(w), String(h)] : [String(start), "0", String(w), String(h)];
+			await run("vips", ["crop", p.path, image, ...box], { timeoutMs: 120_000 });
+			await encode(image);
+			await rm(image);
+		}
 	} else {
 		// 统一的边：上下拼接是宽度，左右拼接是高度
 		const edge = Math.min(...parts.map((p) => (vertical ? p.width : p.height)));
@@ -1317,33 +1346,17 @@ export async function composeTask(inputs, dir, { tiles, op, quality, maxPixels, 
 			await rm(p.dir, { recursive: true, force: true });
 		}
 		await new Promise((resolve, reject) => sink.end((e) => (e ? reject(e) : resolve())));
-		image = join(dir, "joined.v");
+		let image = join(dir, "joined.v");
 		await run("vips", ["rawload", raw, image, String(edge), String(total), "3", "--interpretation", "srgb"], { timeoutMs: 120_000 });
 		if (!vertical) {
 			const turned = join(dir, "joined-back.v");
 			await run("vips", ["rot", image, turned, "d270"], { timeoutMs: 120_000 });
 			image = turned;
 		}
+		await encode(image);
 	}
-
-	onStep("encode");
-	const outPath = join(dir, "composed.jpg");
-	await run("vips", ["copy", image, `${outPath}[Q=${quality},optimize_coding,keep=none]`], { timeoutMs: 180_000 });
-	try {
-		await run("exiftool", ["-overwrite_original", "-n", "-TagsFromFile", inputs[0].path, ...[...COMPOSE_TAGS, ...(op.mode === "split" ? CAMERA_TAGS : [])].map((t) => `-${t}`), outPath], {
-			timeoutMs: 30_000,
-		});
-	} catch (e) {
-		// 只是少了拍摄信息（Worker 那边的拍摄时间、位置照样从原照片复制），不让任务失败
-		console.error("compose metadata failed:", String(e?.message ?? e).slice(0, 300));
-	}
-	const width = await header(outPath, "width");
-	const height = await header(outPath, "height");
 	return {
-		body: {
-			inputs: inputs.map((i) => ({ sha256: i.sha256, size: i.size, crc32: i.crc32 })),
-			out: { ...(await fileDigest(outPath)), width, height },
-		},
-		outPath,
+		body: { inputs: inputs.map(({ sha256, size, crc32 }) => ({ sha256, size, crc32 })), outputs },
+		paths,
 	};
 }

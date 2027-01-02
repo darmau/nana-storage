@@ -21,9 +21,9 @@ import { composeTask, compressTask, deriveTask, metaTask, parseCrop, posterTask,
  *                       x-at-ms：帧的时间（毫秒）。
  *   /tasks/compress   → JSON { sha256, size, crc32, skipped, out } + 紧跟着的压缩后的 WebP（x-json-length 是 JSON 的字节数；
  *                       不压缩时只有 JSON）。x-quality、x-max-bytes、x-max-diff、x-max-edge（长边上限，0 不缩小）见 shared 的 COMPRESS_*。
- *   /tasks/compose    → JSON { inputs: [{ sha256, size, crc32 }], out: { sha256, size, crc32, width, height } } + 紧跟着的 JPEG（同 compress）。
+ *   /tasks/compose    → JSON { inputs: [{ sha256, size, crc32 }], outputs: [{ sha256, size, crc32, width, height }] } + 顺序拼接的 JPEG。
  *                       请求体是几个原件首尾相接；x-inputs：JSON [{ size, kind: image | raw, rotation, crop: "x,y,w,h" | null }]，
- *                       x-op：JSON { mode: stitch | split, direction, from?, to? }；x-quality、x-max-pixels、x-max-edge 见 shared 的 COMPOSE_*。
+ *                       x-op：JSON { mode: stitch | split, direction, pieces? }；x-quality、x-max-pixels、x-max-edge 见 shared 的 COMPOSE_*。
  *
  * 临时文件在请求结束时删除。同一时间只处理一个任务，避免多个 ffmpeg 抢内存（容器只有 1 vCPU）。
  */
@@ -111,7 +111,7 @@ const tasks = {
 		const specs = JSON.parse(req.headers["x-inputs"] || "[]");
 		if (!Array.isArray(specs) || specs.length > 50) throw new Error("bad inputs");
 		const inputs = await saveInputs(req, dir, specs.map((s) => s.size));
-		const { body, outPath } = await composeTask(inputs, dir, {
+		const { body, paths } = await composeTask(inputs, dir, {
 			tiles: specs.map((s) => ({ kind: s.kind, rotation: Number(s.rotation) || 0, crop: parseCrop(s.crop) })),
 			op: JSON.parse(req.headers["x-op"] || "null"),
 			quality: Number(req.headers["x-quality"]),
@@ -119,14 +119,16 @@ const tasks = {
 			maxEdge: Number(req.headers["x-max-edge"]),
 		});
 		const head = Buffer.from(JSON.stringify(body));
-		const { size } = await stat(outPath);
+		const size = body.outputs.reduce((sum, file) => sum + file.size, 0);
 		res.writeHead(200, {
 			"content-type": "application/octet-stream",
 			"content-length": String(head.length + size),
 			"x-json-length": String(head.length),
 		});
 		res.write(head);
-		await pipeline(createReadStream(outPath), res);
+		await pipeline(async function* () {
+			for (const path of paths) yield* createReadStream(path);
+		}, res);
 	},
 };
 

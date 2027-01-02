@@ -193,32 +193,6 @@ test("rejects a file whose size doesn't match the manifest, and gives up after t
 	assert.deepEqual(u.next("s"), { idle: true });
 });
 
-test("stops when the server's cost protection trips, and resumes the same item later", async () => {
-	let tripped = true;
-	const base = fakeApi();
-	const api = {
-		calls: base.calls,
-		request(path, opts) {
-			if (path === "/uploads" && tripped) return Promise.reject(new ApiError(503, "guard tripped"));
-			return base.request(path, opts);
-		},
-	};
-	const { u } = await setup({ api });
-	const files = [file("e.jpg", "eeee")];
-	const { first } = u.start({ session: "s", files });
-	await sendAll(u, "s", files, first);
-	await new Promise((r) => setTimeout(r, 10));
-	assert.equal(u.summary().stopped, "guard tripped");
-	assert.equal(u.summary().counts.staged, 1);
-	assert.deepEqual(u.next("s"), { wait: 5000 });
-
-	tripped = false;
-	u.resume();
-	await settle(u);
-	assert.equal(u.summary().counts.done, 1);
-	assert.equal(u.summary().stopped, null);
-});
-
 test("reports files the page can no longer send after it was closed, and cancels them", async () => {
 	let t = 1_000_000;
 	const { u } = await setup({ now: () => t });
@@ -267,12 +241,12 @@ test("cancel aborts an in-flight upload and releases its staging file", async ()
 });
 
 test("resumes staged data after login without asking for the file again", async () => {
-	let tripped = true;
+	let loginRequired = true;
 	const base = fakeApi();
 	const api = {
 		calls: base.calls,
 		request(path, opts) {
-			if (path === "/uploads" && tripped) return Promise.reject(new AuthError("login required"));
+			if (path === "/uploads" && loginRequired) return Promise.reject(new AuthError("login required"));
 			return base.request(path, opts);
 		},
 	};
@@ -285,7 +259,7 @@ test("resumes staged data after login without asking for the file again", async 
 	assert.equal(u.summary().counts.staged, 1);
 	assert.deepEqual(u.next("s"), { wait: 5000 });
 
-	tripped = false;
+	loginRequired = false;
 	u.resumeLogin();
 	await settle(u);
 	assert.equal(u.summary().counts.done, 1);

@@ -4,7 +4,7 @@ import { composeAsset } from "../src/compose";
 import { guardStub } from "../src/guard";
 import { handleJobMessage, handlers } from "../src/jobs";
 import type { ProcessorLike } from "../src/process";
-import type { ComposeInput, ComposeOp } from "../src/processor";
+import { writeComposedFiles, type ComposeInput, type ComposeOp } from "../src/processor";
 import { authHeaders, mockAccessJwks } from "./helpers";
 
 beforeAll(() => mockAccessJwks());
@@ -39,7 +39,7 @@ async function call<T = any>(method: string, path: string, body?: unknown): Prom
 	return { status: res.status, json: (await res.json()) as T };
 }
 
-/** 假的容器：compose 按输入的 sha256 回报完整性、把生成的字节写到 outputKey；derive 按 r2_key 读回 sha256。 */
+/** 假的容器：compose 按输入的 sha256 回报完整性、把生成的字节写到 各自的 key；derive 按 r2_key 读回 sha256。 */
 const fake = {
 	composes: [] as { inputs: ComposeInput[]; op: ComposeOp }[],
 	failCompose: false,
@@ -51,15 +51,14 @@ const fileByKey = (key: string) =>
 	env.DB.prepare("SELECT size, sha256 FROM asset_files WHERE r2_key = ?").bind(key).first<{ size: number; sha256: string }>();
 const fakeProcessor = () =>
 	({
-		compose: async (inputs: ComposeInput[], op: ComposeOp, outputKey: string) => {
+		compose: async (inputs: ComposeInput[], op: ComposeOp, outputKeys: string[]) => {
 			fake.composes.push({ inputs, op });
 			if (fake.failCompose) return { ok: false, error: "boom", containerSeconds: 1 };
 			const files = await Promise.all(inputs.map((i) => fileByKey(i.key)));
-			await env.PHOTOS.put(outputKey, "composed");
-			fake.n++;
+			for (const key of outputKeys) await env.PHOTOS.put(key, "composed", { storageClass: "Standard" });
 			return ok({
 				inputs: files.map((f) => ({ sha256: f!.sha256, size: f!.size, crc32: 1 })),
-				out: { sha256: `c${String(fake.n).padStart(63, "0")}`, size: 8, crc32: 7, width: 1000, height: 3000 },
+				outputs: outputKeys.map(() => ({ sha256: `c${String(++fake.n).padStart(63, "0")}`, size: 8, crc32: 7, width: 1000, height: 3000 })),
 			});
 		},
 		derive: async (i: { inputKey: string }) => {
@@ -84,7 +83,6 @@ describe("stitch and split", () => {
 		fake.composes.length = 0;
 		fake.failCompose = false;
 		fake.failDerive = false;
-		await guardStub(env).reset();
 		await env.DB.batch([
 			env.DB.prepare("DELETE FROM jobs"),
 			env.DB.prepare("DELETE FROM compose_specs"),
@@ -145,16 +143,42 @@ describe("stitch and split", () => {
 		await run(pieces[2]!);
 		expect((await assetRow(id(1)))!.deleted_at).not.toBeNull();
 
-		const ops = fake.composes.map((c) => c.op);
-		expect(ops).toEqual([
-			{ mode: "split", direction: "vertical", from: 0, to: 0.25 },
-			{ mode: "split", direction: "vertical", from: 0.25, to: 0.5 },
-			{ mode: "split", direction: "vertical", from: 0.5, to: 1 },
-		]);
+		expect(fake.composes.map((c) => c.op)).toEqual([{
+			mode: "split", direction: "vertical",
+			pieces: [{ from: 0, to: 0.25 }, { from: 0.25, to: 0.5 }, { from: 0.5, to: 1 }],
+		}]);
 		const names = await env.DB.prepare("SELECT original_name FROM asset_files WHERE role = 'original' AND asset_id IN (?, ?, ?) ORDER BY original_name")
 			.bind(...pieces)
 			.all<{ original_name: string }>();
 		expect(names.results.map((n) => n.original_name)).toEqual(["IMG_1_1.jpg", "IMG_1_2.jpg", "IMG_1_3.jpg"]);
+	});
+
+	it("allows only one concurrent split builder and reuses all originals after derive failure", async () => {
+		await seed(1);
+		const { json } = await call("POST", "/compose/split", { id: id(1), direction: "horizontal", cuts: [0.5] });
+		const [a, b] = json.assetIds;
+		fake.failDerive = true;
+		const entered = Promise.withResolvers<void>();
+		const resume = Promise.withResolvers<void>();
+		handlers.compose = async (job, e) => {
+			entered.resolve();
+			await resume.promise;
+			return composeAsset(job, e, fakeProcessor);
+		};
+		const first = run(b);
+		await entered.promise;
+		try {
+			expect(await run(a)).toBe("building");
+			expect(await env.DB.prepare("SELECT attempts FROM jobs WHERE asset_id = ?").bind(a).first("attempts")).toBe(0);
+		} finally {
+			resume.resolve();
+		}
+		expect(await first).toBe("retry");
+		fake.failDerive = false;
+		expect(await run(a)).toBe("ack");
+		expect(await run(b)).toBe("ack");
+		expect(fake.composes).toHaveLength(1);
+		expect((await assetRow(id(1)))!.deleted_at).not.toBeNull();
 	});
 
 	it("keeps the generated original when only the processing step fails", async () => {
@@ -212,4 +236,31 @@ describe("stitch and split", () => {
 		expect(await run(created!)).toBe("ack");
 		expect((await jobOf(created!))!.status).toBe("done");
 	});
+});
+
+it("streams JPEGs across chunk boundaries to separate Standard objects", async () => {
+	const enc = new TextEncoder();
+	const outputs = await Promise.all(["abc", "defgh", "i"].map(async (text) => ({
+		size: text.length, crc32: 0, width: 1, height: 1,
+		sha256: Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(text))), n => n.toString(16).padStart(2, "0")).join(""),
+	})));
+	const stream = new ReadableStream<Uint8Array>({
+		start(c) {
+			for (const part of ["a", "bcde", "fghi"]) c.enqueue(enc.encode(part));
+			c.close();
+		},
+	});
+	const keys = ["oa/test/a", "oa/test/b", "oa/test/c"];
+	// Miniflare 返回的 storageClass 是空字符串，直接核对传给 R2 的选项。
+	const classes: (string | undefined)[] = [];
+	const bucket = {
+		put(key: string, value: ReadableStream, options: R2PutOptions) {
+			classes.push(options.storageClass);
+			return env.PHOTOS.put(key, value, options);
+		},
+	} as R2Bucket;
+	await writeComposedFiles(bucket, stream, keys, outputs);
+	const files = await Promise.all(keys.map((key) => env.PHOTOS.get(key)));
+	expect(classes).toEqual(["Standard", "Standard", "Standard"]);
+	expect(await Promise.all(files.map((f) => f?.text()))).toEqual(["abc", "defgh", "i"]);
 });

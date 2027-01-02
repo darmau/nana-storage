@@ -20,4 +20,4 @@ sidebar:
 - RAW processing hasn't been tested with files from every camera. If a RAW fails to decode, please open an issue with the camera model.
 - Search covers file names and descriptions, not content (use [Topics](../../guide/similar/#topics) to find photos by content).
 - The base map depends on OpenFreeMap: if it's down, the map page won't load; nothing else is affected.
-- Local development has no Vectorize: similar photos and grouping faces into people don't work there.
+- Local development has no Vectorize: grouping faces into people doesn't work there.

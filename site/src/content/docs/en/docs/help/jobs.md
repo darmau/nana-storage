@@ -9,8 +9,7 @@ Processing status is under Settings › Background processing.
 
 ## Stuck in the queue
 
-- 4 containers run at once by default, so a queue after uploading thousands of photos is normal. Use "speed over the last 10 minutes" to estimate how long it'll take, and raise the container count temporarily in Settings › Cost protection if you like.
-- If there's a breaker notice at the top, processing is paused; see [Settings › After the breaker trips](../../guide/settings/#after-the-breaker-trips).
+- 4 containers run at once by default, so a queue after uploading thousands of photos is normal. Use "speed over the last 10 minutes" to estimate how long it'll take.
 - Speed stays at 0: click **Requeue** to re-send a batch (queue messages can get lost; the job records in D1 are accurate). Clicking again moves on to the next batch.
 
 ## Stuck "processing"

@@ -11,7 +11,7 @@ export interface Page {
 	details?: ItemDetail[];
 	/** 只有主题的样本列表有，和 items 一一对应：[标签 1 正例 / -1 反例, 上次训练时的分数] */
 	marks?: [1 | -1, number | null][];
-	/** 主题的建议、相似照片：和 items 一一对应的分数 */
+	/** 主题的建议：和 items 一一对应的分数 */
 	scores?: number[];
 	/** 整理 › 细节不足：和 items 一一对应的预览 WebP 字节数（排序依据） */
 	previews?: number[];
@@ -112,7 +112,7 @@ export const coverUrl = (cover: string | null) => {
 	return `/api/a/${id}/thumb?v=${rev}`;
 };
 
-// ------------------------------------------------------------------ 相同 / 相似照片
+// ------------------------------------------------------------------ 重复照片与主题
 
 export interface SmartSetSummary {
 	id: string;

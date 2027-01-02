@@ -146,8 +146,6 @@ export const IconSettings = icon(
 		<circle cx="7" cy="7" r="3" />
 	</>,
 );
-/** 成本防护 */
-export const IconShield = icon(<path d="M12 3 4.5 6v5.5c0 4.6 3.2 8.4 7.5 9.5 4.3-1.1 7.5-4.9 7.5-9.5V6L12 3Z" />);
 /** 使用统计 */
 export const IconChart = icon(<path d="M4 20V10M10 20V4M16 20v-7M22 20H2" />);
 /** 存储空间（侧边栏底部的统计） */

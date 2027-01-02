@@ -1,7 +1,6 @@
 import { SELF, env } from "cloudflare:test";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { FACE_DIMS, FACE_MODEL_VER } from "@nana/shared";
-import { guardStub } from "../src/guard";
 import {
 	FACE_DEFER_MS,
 	FACE_STATE,
@@ -80,7 +79,6 @@ async function call<T = any>(e: Env, method: string, path: string, body?: unknow
 
 beforeEach(async () => {
 	index = new FakeIndex();
-	await guardStub(env).reset();
 	await env.DB.batch([
 		env.DB.prepare("DELETE FROM face_rejects"),
 		env.DB.prepare("DELETE FROM faces"),
@@ -231,14 +229,6 @@ describe("recognition", () => {
 		await expect(recognizePendingFaces(withIndex(), Date.now())).resolves.toMatchObject({ recognized: 0 });
 	});
 
-	it("the cron does nothing while the guard is tripped", async () => {
-		await seedAsset(1);
-		await saveFaces(env, aid(1), scan(face(randomVec())), 0);
-		await guardStub(env).trip("test");
-		expect(await recognizePendingFaces(withIndex())).toEqual({ indexed: 0, recognized: 0 });
-		expect(index.queries).toBe(0);
-	});
-
 	it("never puts a face back into a person the user said it is not", async () => {
 		const a = randomVec();
 		for (let i = 1; i <= 4; i++) await seedAsset(i);
@@ -276,20 +266,6 @@ describe("recognition", () => {
 		expect((await call(withIndex(), "POST", `/faces/${f9}/reject`, { personId: pb })).status).toBe(200);
 		expect(await personOf(aid(9))).toBe(pa);
 		expect(await personOf(aid(5))).toBe(pb);
-	});
-
-	it("leaves removed faces pending for the cron while the guard is tripped", async () => {
-		const a = randomVec();
-		for (let i = 1; i <= 3; i++) {
-			await seedAsset(i);
-			await saveFaces(withIndex(), aid(i), scan(face(near(a))), 0);
-		}
-		const p = (await personOf(aid(1)))!;
-		await guardStub(env).trip("test");
-		const before = index.queries;
-		await call(withIndex(), "POST", `/people/${p}/remove`, { assetIds: [aid(1)] });
-		expect(index.queries).toBe(before);
-		expect((await facesOf(aid(1)))[0]).toMatchObject({ person_id: null, assigned: 0, state: FACE_STATE.pending });
 	});
 
 	it("votes among nearby faces instead of following the single closest one", async () => {

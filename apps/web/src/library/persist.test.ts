@@ -28,7 +28,6 @@ describe("persist kind（IndexedDB 持久化白名单）", () => {
 		expect(kind(q(["people", "folder", "f1"]))).toBeNull();
 		expect(kind(q(["smart-sets", "s1"]))).toBeNull(); // 主题详情
 		expect(kind(q(["smart-sets", "s1", "examples"]))).toBeNull();
-		expect(kind(q(["stack", "s1", "2026-12-01"]))).toBeNull();
 		expect(kind(q(["asset", "a1"]))).toBeNull();
 		expect(kind(q(["trash", "status"]))).toBeNull();
 	});

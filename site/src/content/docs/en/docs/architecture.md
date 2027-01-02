@@ -13,9 +13,9 @@ Browser ──> Cloudflare Access (email one-time PIN, one email only)
           ├─ R2         originals, thumbnails, previews
           ├─ KV         download manifests, some settings
           ├─ Queue      background processing jobs
-          ├─ Vectorize  vector indexes for similar photos and faces
+          ├─ Vectorize  face vector index
           ├─ Durable Object: Processor  ──> Container (libvips / exiftool / LibRaw / ffmpeg, no internet)
-          ├─ Durable Object: UsageGuard     usage accounting and circuit breaker
+          ├─ Durable Object: UsageGuard     scheduling and usage tracking
           └─ Cron       hourly index catch-up, daily trash purge and statistics
 ```
 

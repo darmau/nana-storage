@@ -2,7 +2,7 @@
 import HomeLayout from "../../layouts/HomeLayout.astro";
 import Shot from "./Shot.astro";
 import { HOME } from "../../i18n/home";
-import { ASSUME, DEFAULT_MONTHLY_BUDGET_USD, SCENARIOS, usd } from "../../lib/cost";
+import { ASSUME, SCENARIOS, usd } from "../../lib/cost";
 import { href, REPO } from "../../lib/url";
 
 interface Props {
@@ -125,16 +125,7 @@ const fmtGb = (gb: number) => (gb >= 1000 ? `${(gb / 1024).toFixed(1)} TB` : `${
 					))
 				}
 			</div>
-			<aside class="card guard">
-				<h3>{t.cost.guard.title}</h3>
-				<p>{t.cost.guard.body}</p>
-				<div class="meter" aria-hidden="true">
-					<div class="meter-fill"></div>
-					<div class="meter-cap"></div>
-				</div>
-			</aside>
 		</div>
-		<p class="note">{t.cost.capNote(DEFAULT_MONTHLY_BUDGET_USD)}</p>
 		<p class="note">{t.cost.assume(ASSUME.originalMb, ASSUME.derivedMb, ASSUME.containerSeconds)}</p>
 	</section>
 

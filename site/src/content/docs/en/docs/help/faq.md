@@ -11,7 +11,7 @@ Once everything is processed, a few thousand photos is basically the $5 Workers 
 
 ### Could I get a huge bill out of nowhere?
 
-The design avoids anything that runs on its own indefinitely, and processing pauses automatically when this month's container spend reaches your cap ($10 by default). Setting budget alerts on your Cloudflare bill is recommended too. See [Costs › The monthly cap](../../costs/#the-monthly-cap-circuit-breaker).
+Costs depend on storage and processing. Set budget alerts in Cloudflare Billing and review the [cost estimates](../../costs/).
 
 ### Can family members have accounts?
 

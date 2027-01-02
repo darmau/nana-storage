@@ -46,7 +46,6 @@ On startup it runs a self-check (models readable, vips / exiftool / ffmpeg avail
 - **Takeover**: each job claim renews a 2-minute lease. While the lease is valid the server's queue consumer doesn't start containers, and jobs wait in the database for this computer. Idle, it polls every 10 seconds — about 8,640 requests a day if left on, a negligible cost.
 - **Processing**: download the original → process locally → upload the thumbnail, preview and H.264 preview to the locations the server specifies → the server writes the database with **exactly the same** code as the container path. If the photo changed meanwhile (rotated, say), the server sees the result is stale and processes it again, so nothing wrong is written.
 - **Failures**: like containers, each job is tried at most 3 times.
-- **Circuit breaker**: device jobs are subject to the [breaker](../../costs/) too (the same photo processed over and over); while it's tripped the device can't take over. Device processing time doesn't count toward container cost.
 
 ## Architecture differences
 

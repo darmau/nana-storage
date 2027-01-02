@@ -13,9 +13,9 @@ description: 一个 Worker、几种 Cloudflare 存储和一个处理容器。
           ├─ R2         原件、缩略图、预览
           ├─ KV         下载清单、部分配置
           ├─ Queue      后台处理任务
-          ├─ Vectorize  相似照片和人脸的向量索引
+          ├─ Vectorize  人脸的向量索引
           ├─ Durable Object: Processor  ──> Container（libvips / exiftool / LibRaw / ffmpeg，无外网）
-          ├─ Durable Object: UsageGuard     用量记账与熔断
+          ├─ Durable Object: UsageGuard     任务调度与用量统计
           └─ Cron       每小时补写索引等、每天清理回收站和统计
 ```
 

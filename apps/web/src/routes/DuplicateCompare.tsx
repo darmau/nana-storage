@@ -13,7 +13,7 @@ export const comparePill =
 	"inline-flex h-9 items-center gap-1.5 rounded-full bg-white/10 px-3.5 text-sm font-medium text-white hover:bg-white/20 disabled:opacity-40";
 
 /**
- * 重复 / 相似照片对比：一组里的几张叠在同一个位置，←/→（或数字键、左右滑动）瞬间切换，差别一眼就能看出来。
+ * 重复照片对比：一组里的几张叠在同一个位置，←/→（或数字键、左右滑动）瞬间切换，差别一眼就能看出来。
  * 点一下放大到点击的位置（鼠标移动时跟着平移），切换照片时保持放大位置，方便比较细节。
  * 当前照片前后各 PRELOAD 张的预览一直挂着，切换时不用重新加载。底部的操作按钮由页面传进来（actions）。
  */

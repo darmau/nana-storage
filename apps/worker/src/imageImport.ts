@@ -1,6 +1,5 @@
 import { Hono } from "hono";
 import { z } from "zod";
-import { guardStub } from "./guard";
 import { enqueueJob, jobInsert } from "./jobs";
 import { originalKey } from "./keys";
 import { hex, readCapped } from "./remote";
@@ -152,13 +151,12 @@ imageImport.post("/", async (c) => {
 	const { found } = await existingAsset(env, [sha256]);
 	const dup = found.get(sha256);
 	if (dup) return c.json({ status: "duplicate", assetId: dup });
-	if (!(await guardStub(env).reserveUpload(data.byteLength))) return c.json({ error: "guard tripped" }, 503);
 
 	const now = Date.now();
 	const assetId = ulid(now);
 	const fileId = ulid();
 	const key = originalKey("photo", assetId, fileId);
-	await env.PHOTOS.put(key, data, { sha256, httpMetadata: { contentType: "application/octet-stream" } });
+	await env.PHOTOS.put(key, data, { storageClass: "Standard", sha256, httpMetadata: { contentType: "application/octet-stream" } });
 	const job = jobInsert(env.DB, assetId, "process");
 	try {
 		await env.DB.batch([

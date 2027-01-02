@@ -37,8 +37,8 @@ const faces = ["#e6b89c", "#c99878", "#f0cdb4", "#a87a5c", "#dcb08f", "#efc6a8"]
 				</div>
 			))}
 		</div>
-	) : kind === "similar" ? (
-		<div class="mock mock-similar">
+	) : kind === "duplicates" ? (
+		<div class="mock mock-duplicates">
 			{[0, 1, 2].map((i) => (
 				<div class="mock-stack" style={`${tile(i + 2)}; transform: translateX(${i * 18}%) rotate(${(i - 1) * 4}deg)`} />
 			))}

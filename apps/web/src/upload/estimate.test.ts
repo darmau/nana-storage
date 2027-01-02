@@ -3,7 +3,7 @@ import { containerCost, PRICING } from "@nana/shared";
 import { estimateUpload, SUGGEST_DEVICE_USD } from "./estimate";
 
 const photos = (n: number) => Array.from({ length: n }, () => ({ kind: "photo" as const, bytes: 3e6 }));
-const fresh = { month: { containerSeconds: 0, jobs: 0 }, monthCostUsd: 0, budgetUsd: 10 };
+const fresh = { month: { containerSeconds: 0, jobs: 0 } };
 
 describe("estimateUpload", () => {
 	it("is free while the batch fits in the remaining free allowance", () => {
@@ -35,12 +35,9 @@ describe("estimateUpload", () => {
 		expect(huge.seconds).toBeLessThan(15 + 2048 * 1.5 + 1);
 	});
 
-	it("suggests device processing for large batches and warns before the monthly budget", () => {
+	it("suggests device processing for large batches", () => {
 		const big = estimateUpload({ ...fresh, items: photos(50_000) });
 		expect(big.costUsd).toBeGreaterThanOrEqual(SUGGEST_DEVICE_USD);
 		expect(big.suggestDevice).toBe(true);
-		const tight = estimateUpload({ ...fresh, monthCostUsd: 9.99, items: photos(50_000) });
-		expect(tight.overBudget).toBe(true);
-		expect(estimateUpload({ ...fresh, monthCostUsd: 10, items: [] }).overBudget).toBe(false);
 	});
 });

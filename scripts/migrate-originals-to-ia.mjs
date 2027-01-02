@@ -20,7 +20,7 @@
 //     脚本启动时自动加载；环境变量优先。CLOUDFLARE_ACCOUNT_ID 不给时从 wrangler whoami 取。
 //   创建：Cloudflare 后台 › R2 › 管理 API 令牌。
 //
-// 成本：每个文件一次 CopyObject + 一次 DeleteObject（A 类操作）和一次 HEAD（B 类），无流量费。
+// 成本：每个文件一次 CopyObject（A 类）+ 一次 DeleteObject（免费）和一次 HEAD（B 类），无流量费。
 // 注意：如果 oa/ 已经配了转 IA 的生命周期规则，复制进去的对象也按上传时间计时；
 //   IA 有 30 天最低存储期，刚迁移就删除旧对象没有额外费用，但之后 30 天内再删新对象会按剩余天数收费。
 import { spawnSync } from "node:child_process";
@@ -90,7 +90,10 @@ async function r2(account, method, key, copySource) {
 	const amzDate = new Date().toISOString().replace(/[:-]|\.\d{3}/g, "");
 	const scope = `${amzDate.slice(0, 8)}/auto/s3/aws4_request`;
 	const headers = { host, "x-amz-content-sha256": "UNSIGNED-PAYLOAD", "x-amz-date": amzDate };
-	if (copySource) headers["x-amz-copy-source"] = `/${BUCKET}/${encodeKey(copySource)}`;
+	if (copySource) {
+		headers["x-amz-copy-source"] = `/${BUCKET}/${encodeKey(copySource)}`;
+		headers["x-amz-storage-class"] = "STANDARD";
+	}
 	const names = Object.keys(headers).sort();
 	const canonical = [method, path, "", names.map((n) => `${n}:${headers[n]}\n`).join(""), names.join(";"), "UNSIGNED-PAYLOAD"].join("\n");
 	const toSign = ["AWS4-HMAC-SHA256", amzDate, scope, sha256hex(canonical)].join("\n");
@@ -128,7 +131,7 @@ async function main() {
 			 WHERE a.kind = 'photo' AND f.role IN ('original','raw') AND f.r2_key LIKE 'o/%'`,
 		)[0].results[0];
 		console.log(`\n待迁移 ${row.n} 个，共 ${(row.bytes / 1024 ** 3).toFixed(2)} GiB。`);
-		console.log("确认后加 --apply 执行（可用 --limit N 先小批试跑）；之后到 R2 后台给 oa/ 前缀配生命周期规则（建议 30 天后转 Infrequent Access）。");
+		console.log("确认后加 --apply 执行（可用 --limit N 先小批试跑）；之后到 R2 后台给 oa/ 前缀配生命周期规则。");
 		return;
 	}
 	const account = accountId();
