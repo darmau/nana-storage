@@ -2,7 +2,7 @@ import { videoProfile, matchesVideo, needsHeifRetry } from "./video-check.mjs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdir, open, readFile, rm } from "node:fs/promises";
+import { mkdir, open, readFile, rm, stat } from "node:fs/promises";
 import { crc32 } from "node:zlib";
 import { join } from "node:path";
 import { pipeline } from "node:stream/promises";
@@ -886,14 +886,69 @@ export function parsePng(buf) {
 }
 
 /** 压缩前后必须一样的关键元数据（exiftool -n 的字段名）；完整元数据由 -TagsFromFile -all:all 复制。 */
-const COMPRESS_SAME_TAGS = ["DateTimeOriginal", "SubSecTimeOriginal", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude", "Orientation", "Make", "Model", "ContentIdentifier"];
+const COMPRESS_SAME_TAGS = ["SubSecTimeOriginal", "OffsetTimeOriginal", "GPSLatitude", "GPSLongitude", "Orientation", "Make", "Model", "ContentIdentifier"];
+
+// 只去掉与 24 小时制一致的冗余后缀，保留时区、秒和小数部分。
+function captureTime(value) {
+	if (typeof value !== "string") return value;
+	return value
+		.replace(/^(\d{4}:\d\d:\d\d (?:1[2-9]|2[0-3]):\d\d:\d\d)下午$/, "$1")
+		.replace(/^(\d{4}:\d\d:\d\d (?:0\d|1[01]):\d\d:\d\d)上午$/, "$1")
+		.replace(/^(\d{4}:\d\d:\d\d \d\d:\d\d)(Z|[+-]\d\d:\d\d)?$/, "$1:00$2")
+		.replace(/Z$/, "+00:00");
+}
+
+async function sameCaptureTime(inputPath, outPath, before, after) {
+	if (captureTime(before) === captureTime(after)) return true;
+	if (!before || after != null) return false;
+	// JPEG 的 IPTC 日期 + 时间可合成 DateTimeOriginal。WebP 不存 IPTC，只接受等价且保留下来的 XMP。
+	const { out } = await exiftool(["-json", "-n", "-G1", "-DateTimeOriginal", "-XMP:DateCreated", inputPath, outPath], 30_000);
+	const [src, dst] = JSON.parse(out);
+	if (src?.["Composite:DateTimeOriginal"] !== before || src["ExifIFD:DateTimeOriginal"] != null) return false;
+	const original = captureTime(src["XMP-photoshop:DateCreated"]);
+	if (typeof original !== "string" || original !== captureTime(dst?.["XMP-photoshop:DateCreated"])) return false;
+	// IPTC 只精确到秒。XMP 可更精确，但复制前后的亚秒必须完全相同。
+	return original === captureTime(before) || original.replace(/(\d\d:\d\d:\d\d)\.\d+(?=Z|[+-]|$)/, "$1") === captureTime(before);
+}
+
+// 无损回退时逐像素校验，绕过 JPEG/WebP 各自的缩略解码器。分块读原始像素，避免整张图驻留在 JS 堆里。
+async function decodedPixelHash(path, width, height, dir) {
+	const raw = join(dir, "decoded.raw");
+	await run("vips", ["colourspace", path, raw, "srgb"], { timeoutMs: 120_000 });
+	const bytes = (await stat(raw)).size;
+	const bands = bytes / (width * height);
+	if (bands !== 3 && bands !== 4) throw new Error("unexpected decoded pixel format");
+	const hash = createHash("sha256");
+	const alpha = createHash("sha256");
+	let opaque = true;
+	for await (const block of createReadStream(raw, { highWaterMark: 192 * 1024 })) {
+		if (bands === 4) {
+			if (block.length % 4) throw new Error("incomplete RGBA pixel");
+			const rgb = Buffer.allocUnsafe((block.length / 4) * 3);
+			const mask = Buffer.allocUnsafe(block.length / 4);
+			for (let i = 3, j = 0; i < block.length; i += 4) {
+				mask[i >> 2] = block[i];
+				if (block[i] !== 255) opaque = false;
+				// WebP 可清空完全透明像素的 RGB。
+				if (block[i] === 0) block[i - 3] = block[i - 2] = block[i - 1] = 0;
+				rgb[j++] = block[i - 3];
+				rgb[j++] = block[i - 2];
+				rgb[j++] = block[i - 1];
+			}
+			hash.update(rgb);
+			alpha.update(mask);
+		} else hash.update(block);
+	}
+	await rm(raw);
+	return hash.digest("hex") + (opaque ? "" : alpha.digest("hex"));
+}
 
 async function vipsNumber(args) {
 	return Number((await run("vips", args, { timeoutMs: 120_000 })).toString().trim());
 }
 
 /** 两边缩到同一个尺寸、转成 8 位 sRGB 再逐像素比对；带 Alpha 的先预乘，避免全透明区域无意义的 RGB 差异造成误报。 */
-async function pixelDiff(inputPath, outPath, width, height, dir) {
+export async function pixelDiff(inputPath, outPath, width, height, dir) {
 	const [a, b, a8, b8, as, bs, ap, bp, d, e] = ["cmp-a.v", "cmp-b.v", "cmp-a8.v", "cmp-b8.v", "cmp-as.v", "cmp-bs.v", "cmp-ap.v", "cmp-bp.v", "cmp-d.v", "cmp-e.v"].map(
 		(n) => join(dir, n),
 	);
@@ -909,9 +964,21 @@ async function pixelDiff(inputPath, outPath, width, height, dir) {
 	await run("vips", ["cast", bs, b8, "uchar"], { timeoutMs: 30_000 });
 	const [aBands, bBands] = [await header(a8, "bands"), await header(b8, "bands")];
 	const alpha = (n) => n === 2 || n === 4;
-	if (aBands !== bBands && (alpha(aBands) || alpha(bBands))) throw new Error("compressed image lost its alpha channel");
 	let [ca, cb] = [a8, b8];
-	if (aBands === bBands && alpha(aBands)) {
+	if (aBands === 4 && bBands === 3) {
+		// WebP 可省略完全不透明的 Alpha。检查编码输入的原始精度和尺寸，避免缩略图抹掉局部透明度。
+		const bands = await header(inputPath, "bands");
+		const format = (await run("vipsheader", ["-f", "format", inputPath])).toString();
+		const opaque = format.includes("VIPS_FORMAT_USHORT") ? 65535 : format.includes("VIPS_FORMAT_UCHAR") ? 255 : null;
+		if (!alpha(bands) || !opaque) throw new Error("compressed image lost its alpha channel");
+		const channel = join(dir, "cmp-alpha.v");
+		await run("vips", ["extract_band", inputPath, channel, String(bands - 1)], { timeoutMs: 120_000 });
+		if ((await vipsNumber(["min", channel])) !== opaque) throw new Error("compressed image lost its alpha channel");
+		await run("vips", ["extract_band", a8, ap, "0", "--n", "3"], { timeoutMs: 30_000 });
+		ca = ap;
+	} else if (aBands !== bBands) {
+		throw new Error("compressed image channel count changed");
+	} else if (alpha(aBands)) {
 		await run("vips", ["premultiply", a8, ap], { timeoutMs: 30_000 });
 		await run("vips", ["premultiply", b8, bp], { timeoutMs: 30_000 });
 		[ca, cb] = [ap, bp];
@@ -936,7 +1003,7 @@ async function pixelDiff(inputPath, outPath, width, height, dir) {
  *   animated      动态 PNG / WebP，不能只保留第一帧
  *   too-large     超过 maxBytes
  *   webp-size     长边超过 WebP 的 16383 上限；指定更小的 maxEdge 后可以处理
- * 压缩后校验：WebP 文件头、完整解码、精确尺寸、缩小后逐像素平均差值；JPEG 还检查关键元数据。
+ * 压缩后校验：WebP 文件头、完整解码、精确尺寸、有损时比较缩略图平均差值，无损时核对全尺寸像素；JPEG 还检查关键元数据。
  * 任何一项不对就抛错（任务失败，原图不动）。
  */
 export async function compressTask(input, dir, { quality, maxBytes, maxDiff, maxEdge = 0, onStep = () => {} }) {
@@ -984,10 +1051,24 @@ export async function compressTask(input, dir, { quality, maxBytes, maxDiff, max
 			timeoutMs: 150_000,
 		});
 	}
-	const copyMeta = ["-overwrite_original", "-TagsFromFile", input.path, "-all:all", "-icc_profile"];
+	// 合成的 SubSecDateTimeOriginal 反写时可能删除原始亚秒字段，只复制实际存储的标签。
+	const copyMeta = ["-overwrite_original", "-TagsFromFile", input.path, "-all:all", "--Composite:all", "-icc_profile"];
+	const before = parsed ? await exif(input.path) : null;
+	if (before?.DateTimeOriginal && before.TimeCreated) {
+		// WebP 不支持 IPTC。只有合成拍摄时间且没有 XMP 创建时间时，显式迁移到 XMP-exif，连同时区一起读回校验。
+		const { out } = await exiftool(["-json", "-n", "-G1", "-DateTimeOriginal", "-XMP:DateCreated", input.path], 30_000);
+		const [tags] = JSON.parse(out);
+		if (
+			tags?.["Composite:DateTimeOriginal"] === before.DateTimeOriginal &&
+			tags["ExifIFD:DateTimeOriginal"] == null &&
+			tags["XMP-exif:DateTimeOriginal"] == null &&
+			tags["XMP-photoshop:DateCreated"] == null
+		) copyMeta.push("-XMP-exif:DateTimeOriginal<Composite:DateTimeOriginal");
+	}
 	if (size) copyMeta.push("-n", `-EXIF:ExifImageWidth=${size.width}`, `-EXIF:ExifImageHeight=${size.height}`);
 	copyMeta.push(outPath);
-	const encode = async (opts) => {
+	const encode = async (lossless) => {
+		const opts = lossless ? "lossless=true,Q=40" : `Q=${quality}`;
 		await run("vips", ["copy", reference, `${outPath}[${opts},keep=none]`], { timeoutMs: 150_000 });
 		await run("exiftool", copyMeta, { timeoutMs: 60_000 });
 		const out = await readFile(outPath);
@@ -999,21 +1080,27 @@ export async function compressTask(input, dir, { quality, maxBytes, maxDiff, max
 		}
 		// 完整解码和像素比对会同时检查透明通道，避免 WebP 转换把透明区域变成纯色。
 		await run("vips", ["avg", `${outPath}[fail_on=warning]`], { timeoutMs: 120_000 });
+		if (lossless) {
+			const pixels = (path) => decodedPixelHash(path, target.width, target.height, dir);
+			if ((await pixels(reference)) !== (await pixels(outPath))) throw new Error("lossless WebP changed pixels");
+			return { out, diff: 0 };
+		}
 		const diff = await pixelDiff(reference, outPath, target.width, target.height, dir);
 		return { out, diff };
 	};
-	let result = await encode(`Q=${quality}`);
+	let result = await encode(false);
 	// 有损 WebP 的色度子采样会破坏细密彩色边缘，即使 Q=100 也无法避免。只重试一次，仍执行全部校验。
 	if (Number.isFinite(result.diff) && result.diff > maxDiff) {
 		onStep("encode");
 		result = null; // 重试前释放第一次编码的 Buffer
-		result = await encode("lossless=true,Q=40");
+		result = await encode(true);
 	}
 	const { out, diff } = result;
 	if (!(diff <= maxDiff)) throw new Error(`compressed image differs too much (${diff.toFixed(2)})`);
-	if (parsed) {
-		const [before, after] = await Promise.all([exif(input.path), exif(outPath)]);
+	if (before) {
+		const after = await exif(outPath);
 		const changed = COMPRESS_SAME_TAGS.filter((k) => JSON.stringify(before[k] ?? null) !== JSON.stringify(after[k] ?? null));
+		if (!(await sameCaptureTime(input.path, outPath, before.DateTimeOriginal, after.DateTimeOriginal))) changed.unshift("DateTimeOriginal");
 		if (changed.length) throw new Error(`metadata changed: ${changed.join(", ")}`);
 	}
 

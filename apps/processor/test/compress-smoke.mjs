@@ -5,7 +5,7 @@ import { mkdtemp, rm, writeFile, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { compressTask } from "../lib.mjs";
+import { compressTask, pixelDiff } from "../lib.mjs";
 
 for (const maxEdge of [0, 128]) {
 	test(`fine red/blue stripes, maxEdge=${maxEdge}`, async () => {
@@ -30,3 +30,77 @@ for (const maxEdge of [0, 128]) {
 		}
 	});
 }
+
+for (const [bands, format, interpretation] of [[4, "uchar", "srgb"], [2, "ushort", "grey16"]]) {
+	test(`${interpretation}: WebP may omit opaque alpha, but a single translucent pixel must survive`, async () => {
+		const dir = await mkdtemp(join(tmpdir(), "compress-"));
+		try {
+			const path = join(dir, "input.png");
+			const raw = join(dir, "alpha.raw");
+			const stride = bands * (format === "ushort" ? 2 : 1);
+			const pixels = Buffer.alloc(2048 * 4 * stride, 255);
+			const save = async () => {
+				await writeFile(raw, pixels);
+				execFileSync("vips", ["rawload", raw, path, "2048", "4", String(bands), "--format", format, "--interpretation", interpretation]);
+			};
+			await save();
+			const { outPath } = await compressTask({ path, size: (await readFile(path)).length }, dir, {
+				quality: 92, maxBytes: 1000000, maxDiff: 5,
+			});
+			assert.equal(Number(execFileSync("vipsheader", ["-f", "bands", outPath])), 3);
+			pixels[stride - stride / bands] = 254;
+			await save();
+			await assert.rejects(pixelDiff(path, outPath, 2048, 4, dir), /lost its alpha channel/);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+for (const [name, tags, expected, xmpTime] of [
+	["redundant PM suffix with subseconds", ["-n", "-EXIF:DateTimeOriginal=2000:01:01 13:23:45下午", "-EXIF:SubSecTimeOriginal=42"], "42"],
+	["preserve subseconds", ["-EXIF:DateTimeOriginal=2000:01:01 13:23:45", "-EXIF:SubSecTimeOriginal=42"], "42"],
+	["IPTC only with time zone", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:45-04:00"], null, "2000:01:01 01:23:45-04:00"],
+	["equivalent UTC offsets", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:45+00:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:45Z"], null],
+	["IPTC with equivalent XMP", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00-04:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23-04:00"], null],
+	["IPTC with finer XMP precision", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00-04:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:00.123-04:00"], null],
+	["IPTC with different XMP offset", ["-IPTC:DateCreated=2000:01:01", "-IPTC:TimeCreated=01:23:00-04:00", "-XMP-photoshop:DateCreated=2000:01:01 01:23:00-05:00"], false],
+]) {
+	test(name, async () => {
+		const dir = await mkdtemp(join(tmpdir(), "compress-"));
+		try {
+			const path = join(dir, "input.jpg");
+			execFileSync("vips", ["black", path, "64", "64", "--bands", "3"]);
+			execFileSync("exiftool", ["-overwrite_original", ...tags, path]);
+			const task = compressTask({ path, size: (await readFile(path)).length }, dir, {
+				quality: 92, maxBytes: 1000000, maxDiff: 5,
+			});
+			if (expected === false) return await assert.rejects(task, /metadata changed: DateTimeOriginal/);
+			const { outPath } = await task;
+			if (xmpTime) assert.equal(execFileSync("exiftool", ["-s3", "-n", "-XMP-exif:DateTimeOriginal", outPath]).toString().trim(), xmpTime);
+			if (expected) assert.equal(execFileSync("exiftool", ["-s3", "-SubSecTimeOriginal", outPath]).toString().trim(), expected);
+		} finally {
+			await rm(dir, { recursive: true, force: true });
+		}
+	});
+}
+
+test("lossless JPEG fallback compares full pixels despite decoder-specific thumbnail scaling", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "compress-"));
+	try {
+		const path = join(dir, "detail.jpg");
+		const pixels = Buffer.alloc(2304 * 128 * 3);
+		for (let i = 0; i < pixels.length; i++) pixels[i] = (i * 137 + (i >> 5)) & 255;
+		const ppm = join(dir, "detail.ppm");
+		await writeFile(ppm, Buffer.concat([Buffer.from("P6\n2304 128\n255\n"), pixels]));
+		execFileSync("vips", ["copy", ppm, path]);
+		const steps = [];
+		const { outPath } = await compressTask({ path, size: (await readFile(path)).length }, dir, {
+			quality: 92, maxBytes: 1000000, maxDiff: 0, onStep: (step) => steps.push(step),
+		});
+		assert.equal(steps.filter((step) => step === "verify").length, 2);
+		assert.ok((await pixelDiff(path, outPath, 2304, 128, dir)) > 0);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
